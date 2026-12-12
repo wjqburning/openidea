@@ -1108,6 +1108,8 @@ fn title_ok(t: &str) -> Result<(), String> {
 struct ViewDecl {
     id: String,
     title: String,
+    #[serde(rename = "tabTitle", default, skip_serializing_if = "Option::is_none")]
+    tab_title: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     icon: Option<String>,
     #[serde(default = "right")]
@@ -1125,6 +1127,10 @@ struct ViewDecl {
     detail: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     review: bool,
+    #[serde(rename = "reviewInEditor", default, skip_serializing_if = "std::ops::Not::not")]
+    review_in_editor: bool,
+    #[serde(rename = "reviewScopes", default, skip_serializing_if = "std::ops::Not::not")]
+    review_scopes: bool,
     /// `default` or `none` (tool-window web views that render their own header row).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     header: Option<String>,
@@ -1211,6 +1217,13 @@ pub(super) fn view(pkg: &Package, decl: toml::Value) -> Result<UiDecl, String> {
         pkg.manifest.needs_api("contributes.views.group", 3)?;
         validate_item_id(group, "view group")?;
     }
+    if let Some(tab_title) = &d.tab_title {
+        pkg.manifest.needs_api("contributes.views.tabTitle", 23)?;
+        title("views.tabTitle", tab_title)?;
+        if d.group.is_none() || d.location == SERVICES_LOCATION {
+            return Err(format!("view {:?}: `tabTitle` requires a grouped tool window", d.id));
+        }
+    }
     if let Some(when) = &d.when {
         pkg.manifest.needs_api("contributes.views.when", 3)?;
         validate_when(when).map_err(|e| format!("contributes.views: {e}"))?;
@@ -1232,6 +1245,12 @@ pub(super) fn view(pkg: &Package, decl: toml::Value) -> Result<UiDecl, String> {
         if d.location == SERVICES_LOCATION {
             return Err(format!("view {:?}: `secondary` does not apply to a services view", d.id));
         }
+    }
+    if d.review_scopes && (!d.review || d.group.is_none()) {
+        return Err(format!("view {:?}: `reviewScopes` requires a grouped review view", d.id));
+    }
+    if d.review_in_editor && !d.review {
+        return Err(format!("view {:?}: `reviewInEditor` requires `review = true`", d.id));
     }
     if d.review {
         pkg.manifest.needs_api("contributes.views.review", 23)?;
@@ -1548,6 +1567,8 @@ pub(super) fn dialog(pkg: &Package, decl: toml::Value) -> Result<UiDecl, String>
 struct WebTabDecl {
     id: String,
     title: String,
+    #[serde(default, skip_serializing_if = "is_false")]
+    review: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     icon: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1591,6 +1612,9 @@ pub(super) fn web_tab(pkg: &Package, decl: toml::Value) -> Result<UiDecl, String
         }
     }
     title(WEB_TABS, &d.title)?;
+    if d.review && pkg.manifest.wasm.is_none() {
+        return Err(format!("{what}: review needs a plugin with code"));
+    }
     let mut files = super::web::web_files(pkg, &d.web, &what)?;
     d.frames = frame_origins(pkg, &d.frames, true, &what)?;
     let mut assets = Vec::new();
@@ -3036,6 +3060,11 @@ web = "web/chat.html"
         assert_eq!((valid.key.as_str(), valid.label.as_str()), ("conversation", "Conversation"));
         assert_eq!(valid.json["keepAlive"], true);
         assert_eq!(valid.json["restorable"], true);
+        assert!(valid.json.get("review").is_none());
+        let review = format!("{source}\nreview = true\n");
+        assert!(check(&review).is_err());
+        let with_code = review.replace("[[contributes.webTabs]]", "wasm = \"plugin.wasm\"\n[[contributes.webTabs]]");
+        assert_eq!(check(&with_code).unwrap().json["review"], true);
         assert_eq!(
             valid.assets.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>(),
             ["webTabIcon/conversation/light", "webTabIcon/conversation/dark"]

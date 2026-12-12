@@ -2625,7 +2625,8 @@ pub fn message(kind: NotificationLevel, title: &str, body: &str) -> Result<(), E
 }
 
 /// Brings one of the plugin's declared views to the front in the window the
-/// current command or event came from.
+/// current command or event came from. For a review scope menu (API 1.23),
+/// pass `group:<group-id>` to open the group without changing the selected view.
 pub fn reveal_view(view: &str) -> Result<(), Error> {
     imp::reveal_view(view)
 }

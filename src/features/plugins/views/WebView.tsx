@@ -22,6 +22,7 @@ import { dispatchForwardedKey } from "@/platform/keymap";
 import { useProject } from "@/platform/project";
 import { subscribeTheme, themeKey } from "@/platform/themeWatch";
 import { EmptyState, Spinner } from "@/ui";
+import { useRowHeight } from "@/ui/density";
 import { editorService, registerFontZoomSurface } from "@/workbench/contributions";
 import { notifyFocusElement } from "@/workbench/focus";
 import { ToolWindowCornerActions, useOwnToolWindowHeader } from "@/workbench/toolwindows/ToolWindows";
@@ -195,11 +196,21 @@ export interface WebTabSnapshot {
 /** A keyed plugin web editor tab's frame (`[[contributes.webTabs]]`, API 1.23). */
 export interface FrameWebTab {
   key: string;
+  review?: (slot: ReviewSlot | null) => void;
   get(): WebTabSnapshot;
   close(): void;
   subscribe(listener: (state: WebTabSnapshot) => void): () => void;
   onMessage(listener: (text: string) => void): () => void;
   sendMessage(text: string): void;
+}
+
+export interface ReviewSlot {
+  initialComparisonKey?: string;
+  revision: number;
+  top: number;
+  left: number;
+  width: number;
+  height: number;
 }
 
 /** A custom run configuration form's frame (`openidea.runConfig`). */
@@ -380,14 +391,16 @@ export function WebView({
     const host = frame.current;
     if (host) return registerFontZoomSurface(host, (delta) => post({ fontZoomDelta: delta }));
   }, [page, post]);
+  const listRowHeight = useRowHeight();
   const postTheme = useCallback(() => {
     const t = frameTheme();
+    t.vars["--openidea-list-row-height"] = listRowHeight + "px";
     if (ownHeader) {
       t.vars["--openidea-corner-inset-width"] = `${HEADERLESS_CORNER_INSET.width}px`;
       t.vars["--openidea-corner-inset-height"] = `${HEADERLESS_CORNER_INSET.height}px`;
     }
     post(frameThemeMessage(t));
-  }, [ownHeader, post]);
+  }, [listRowHeight, ownHeader, post]);
   const theme = useSyncExternalStore(subscribeTheme, themeKey, () => "");
   useEffect(postTheme, [theme, postTheme]);
 
@@ -492,6 +505,7 @@ export function WebView({
     };
     const onLoad = () => {
       if (loaded) resetPtys();
+      if (loaded) webTab?.review?.(null);
       loaded = true;
       loadedPageRef.current = page;
       for (const text of pendingTexts.splice(0)) post({ text });
@@ -500,6 +514,32 @@ export function WebView({
 
     const run = async (op: string, args: Record<string, unknown>): Promise<[unknown, Transferable[]?]> => {
       switch (op) {
+        case "tab.review": {
+          if (!webTab?.review) throw new Error("this tab does not declare a review");
+          const { revision, initialComparisonKey, left, top, width, height } = args;
+          if (revision === null) webTab.review(null);
+          else {
+            if (
+              typeof revision !== "number" ||
+              !Number.isInteger(revision) ||
+              revision < 0 ||
+              revision > 0xffffffff ||
+              (initialComparisonKey !== undefined &&
+                (typeof initialComparisonKey !== "string" ||
+                  !initialComparisonKey ||
+                  initialComparisonKey.length > 1024 ||
+                  /[\0\r\n]/.test(initialComparisonKey))) ||
+              typeof left !== "number" ||
+              typeof top !== "number" ||
+              typeof width !== "number" ||
+              typeof height !== "number" ||
+              ![left, top, width, height].every((n) => Number.isFinite(n) && n >= 0 && n <= 65536)
+            )
+              throw new Error("invalid review slot");
+            webTab.review({ revision, initialComparisonKey, left, top, width, height });
+          }
+          return [null];
+        }
         case "document.get": {
           if (!document) throw new Error("this view shows no document");
           return [document.read()];

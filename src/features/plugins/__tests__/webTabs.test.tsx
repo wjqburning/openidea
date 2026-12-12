@@ -145,6 +145,102 @@ function setupWebTabPlugin(declOverrides: Record<string, unknown> = {}, assets: 
 }
 
 describe("plugin webTabs (API 1.23)", () => {
+  it("binds native reviews to the real tab key and replaces only stale comparisons", async () => {
+    const { plugin, backend } = setupWebTabPlugin({ review: true });
+    const review = vi.spyOn(backend, "review").mockImplementation(async (_, view, __, req) => {
+      if (req.kind === "open") return { kind: "mounted", value: view };
+      if (req.kind === "render")
+        return {
+          kind: "model",
+          value: {
+            directory: true,
+            toolbar: [],
+            status: null,
+            rows: [
+              {
+                item: {
+                  key: "src",
+                  label: "index.ts",
+                  icon: null,
+                  parent: null,
+                  detail: null,
+                  expanded: false,
+                  expandable: false,
+                },
+                file: { name: "src/index.ts", comparisonKey: "a", status: "modified" },
+              },
+              {
+                item: {
+                  key: "test",
+                  label: "index.test.ts",
+                  icon: null,
+                  parent: null,
+                  detail: null,
+                  expanded: false,
+                  expandable: false,
+                },
+                file: { name: "test/index.test.ts", comparisonKey: "b", status: "added" },
+              },
+            ],
+          },
+        };
+      if (req.kind === "preview")
+        return { kind: "message", value: "preview for " + view + "/" + req.value.comparisonKey };
+      return { kind: "done" };
+    });
+    const input = {
+      kind: PLUGIN_WEB_TAB_EDITOR_KIND,
+      key: webTabInputKey(plugin.id, "conversation", "ch:A"),
+      data: { pluginId: plugin.id, tabId: "conversation", key: "ch:A", title: "Review" },
+    };
+    const { unmount } = render(<PluginWebTabEditor input={input} />);
+    const frame = await screen.findByTitle("Review");
+    const source = { postMessage: vi.fn() };
+    Object.defineProperty(frame, "contentWindow", { value: source, configurable: true });
+    const send = (revision: number | null, width = 640, initialComparisonKey?: string) =>
+      act(() => {
+        window.dispatchEvent(
+          new MessageEvent("message", {
+            source: source as unknown as Window,
+            data: {
+              tag: FRAME_TAG,
+              call: 1,
+              op: "tab.review",
+              args: { revision, initialComparisonKey, top: 40, left: 0, width, height: 400, key: "forged" },
+            },
+          }),
+        );
+      });
+    send(1, -20);
+    send(1, 640, "bad\nkey");
+    expect(review).not.toHaveBeenCalled();
+    send(1);
+    expect(await screen.findByText("preview for tab:conversation:1:ch:A/a")).toBeVisible();
+    send(1, 500);
+    expect(review.mock.calls.filter((c) => c[3].kind === "open")).toHaveLength(1);
+    send(1, 0);
+    expect(screen.getByText("preview for tab:conversation:1:ch:A/a")).not.toBeVisible();
+    send(1);
+    expect(screen.getByText("preview for tab:conversation:1:ch:A/a")).toBeVisible();
+    expect(review.mock.calls.filter((c) => c[3].kind === "open")).toHaveLength(1);
+    send(2, 640, "b");
+    expect(await screen.findByText("preview for tab:conversation:2:ch:A/b")).toBeVisible();
+    send(2, 400, "b");
+    expect(review.mock.calls.filter((c) => c[3].kind === "locate").map((c) => c[3])).toEqual([
+      { kind: "locate", value: "b" },
+    ]);
+    expect(review.mock.calls.filter((c) => c[1].includes(":2:") && c[3].kind === "preview").map((c) => c[3])).toEqual([
+      { kind: "preview", value: { rowKey: "test", comparisonKey: "b" } },
+    ]);
+    expect(screen.queryByText("preview for tab:conversation:1:ch:A/a")).toBeNull();
+    send(null);
+    expect(screen.getByTitle("Review")).toBe(frame);
+    unmount();
+    expect(review.mock.calls.filter((c) => c[3].kind === "close").map((c) => c[2])).toEqual([
+      "tab:conversation:1:ch:A",
+      "tab:conversation:2:ch:A",
+    ]);
+  });
   it("opens, splits, updates, badges, and closes keyed web tabs via runtime events", () => {
     const { plugin, openInput, closeInput } = setupWebTabPlugin();
 

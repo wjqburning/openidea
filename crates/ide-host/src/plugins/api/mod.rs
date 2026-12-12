@@ -2876,7 +2876,11 @@ impl HostApi for PluginApi {
     fn reveal_view(&self, client: Option<&str>, view: &str, allow_dialogs: bool) -> Result<(), HostError> {
         let client = from_window(client, "reveal a view")?;
         // A tool window comes to the front; a dialog (API 1.18) opens only from interactive calls.
-        let is_view = self.shared.ui.items(super::ui_points::VIEWS, Some(self.id())).iter().any(|i| i.key == view);
+        let views = self.shared.ui.items(super::ui_points::VIEWS, Some(self.id()));
+        let is_view = match view.strip_prefix("group:") {
+            Some(group) => views.iter().any(|i| i.decl["group"] == group && i.decl["reviewScopes"] == true),
+            None => views.iter().any(|i| i.key == view),
+        };
         let is_dialog = self.shared.ui.items(super::ui_points::DIALOGS, Some(self.id())).iter().any(|i| i.key == view);
         if !is_view {
             if is_dialog && !allow_dialogs {

@@ -1,8 +1,17 @@
-import { useEffect, useState, type FunctionComponent } from "react";
+import {
+  createContext,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type FunctionComponent,
+} from "react";
 import { create, type StoreApi, type UseBoundStore } from "zustand";
 import { evaluateWhen, useContextKeys } from "@/platform/context";
 import { VerbatimTextContext } from "@/platform/i18n";
-import { Tabs } from "@/ui";
+import { Button, Icon, Menu, Tabs, type MenuItem } from "@/ui";
 import {
   registerToolWindow,
   toolWindowService,
@@ -23,10 +32,13 @@ import styles from "./PluginView.module.css";
 export interface WindowView {
   id: string;
   title: string;
+  tabTitle?: string;
   location: ToolWindowAnchor;
   secondary?: boolean;
   header?: "default" | "none" | null;
   group?: string | null;
+  review?: boolean;
+  reviewScopes?: boolean;
   when?: string | null;
 }
 
@@ -38,8 +50,12 @@ interface Member {
 }
 
 interface WindowState {
+  reviewMenu: MenuItem[];
+  actionSlot: HTMLDivElement | null;
+  statusSlot: HTMLDivElement | null;
+  reviewScopes: boolean;
   members: Member[];
-  selected: string | null;
+  selected: { location: string | null; id: string } | null;
   fallback: { location: string | null; id: string | undefined } | null;
 }
 
@@ -52,6 +68,7 @@ interface WindowGroup {
   signature: string;
   component: FunctionComponent;
   header: FunctionComponent;
+  actions: FunctionComponent;
   useBadge: () => number | string | null;
 }
 
@@ -68,12 +85,13 @@ function readSelectedView(groupId: string, location: string | null = currentView
   }
 }
 
-function writeSelectedView(groupId: string, viewId: string, location: string | null = currentViewLocation()) {
+function selectView(group: WindowGroup, groupId: string, viewId: string, location = currentViewLocation()) {
   try {
     localStorage.setItem(`${GROUP_TAB_PREFIX}${location ?? ""}:${groupId}`, viewId);
   } catch {
     /* storage unavailable */
   }
+  group.state.setState({ selected: { location, id: viewId } });
 }
 
 function useGroupBadge(group: WindowGroup): number | string | null {
@@ -83,12 +101,15 @@ function useGroupBadge(group: WindowGroup): number | string | null {
 }
 
 function useGroupSelection(group: WindowGroup, id: string) {
-  const { members, selected, fallback } = group.state();
+  const { members, selected, fallback, actionSlot, statusSlot, reviewScopes } = group.state();
   const location = useViewLocation();
   const saved = readSelectedView(id, location);
   const member = (id: string | null | undefined) => members.find((m) => m.decl.id === id);
   const active =
-    member(selected) ?? member(saved) ?? member(fallback?.location === location ? fallback.id : null) ?? members[0];
+    member(selected?.location === location ? selected.id : null) ??
+    member(saved) ??
+    member(fallback?.location === location ? fallback.id : null) ??
+    members[0];
   const activeId = active?.decl.id;
   useEffect(() => {
     group.state.setState((state) =>
@@ -97,14 +118,55 @@ function useGroupSelection(group: WindowGroup, id: string) {
         : { fallback: { location, id: activeId } },
     );
   }, [group, activeId, location]);
-  return { members, active };
+  return { members, active, actionSlot, statusSlot, reviewScopes };
 }
 
-function GroupTabs({ group, id }: { group: WindowGroup; id: string }) {
-  const { members, active } = useGroupSelection(group, id);
+function GroupHeader({ group, id }: { group: WindowGroup; id: string }) {
+  const { members, active, reviewScopes } = useGroupSelection(group, id);
   const badges = useViewBadges((s) => s.badges);
   const location = useViewLocation();
+  const anchor = useRef<HTMLButtonElement>(null);
+  const [open, setOpen] = useState(false);
+  const setStatusSlot = useCallback(
+    (statusSlot: HTMLDivElement | null) => group.state.setState({ statusSlot }),
+    [group],
+  );
   if (!active) return null;
+  const select = (viewId: string) => selectView(group, id, viewId, location);
+  if (reviewScopes) {
+    const label = active.decl.tabTitle ?? active.decl.title;
+    return (
+      <>
+        <Button
+          ref={anchor}
+          className={styles.scope}
+          variant="ghost"
+          aria-haspopup="menu"
+          aria-expanded={open}
+          aria-controls={`${id}-panel-${active.decl.id}`}
+          onClick={() => setOpen(!open)}
+        >
+          <span>{label}</span>
+          <Icon name={open ? "chevron-up" : "chevron-down"} size={14} />
+        </Button>
+        <Menu
+          anchor={anchor}
+          open={open}
+          onClose={() => setOpen(false)}
+          aria-label={label}
+          items={members.map(({ decl }) => ({
+            label: decl.tabTitle ?? decl.title,
+            verbatim: true,
+            checked: decl.id === active.decl.id,
+            current: decl.id === active.decl.id,
+            shortcut: badges[viewKey(group.pluginId, decl.id)]?.toString(),
+            run: () => select(decl.id),
+          }))}
+        />
+        <div ref={setStatusSlot} className={styles.scopeStatus} />
+      </>
+    );
+  }
   return (
     <VerbatimTextContext.Provider value={true}>
       <Tabs
@@ -114,22 +176,53 @@ function GroupTabs({ group, id }: { group: WindowGroup; id: string }) {
           const badge = badges[viewKey(group.pluginId, decl.id)];
           return {
             id: decl.id,
-            label: decl.title,
+            label: decl.tabTitle ?? decl.title,
             trailing: badge ? <span className={styles.tabCount}>{badge}</span> : undefined,
           };
         })}
         activeId={active.decl.id}
-        onSelect={(viewId) => {
-          writeSelectedView(id, viewId, location);
-          group.state.setState({ selected: viewId });
-        }}
+        onSelect={select}
       />
     </VerbatimTextContext.Provider>
   );
 }
 
+export const ReviewHeaderSlot = createContext<{
+  actions: HTMLDivElement | null;
+  status: HTMLDivElement | null;
+  setMenu: (items: MenuItem[]) => void;
+} | null>(null);
+
 function GroupView({ group, id }: { group: WindowGroup; id: string }) {
-  const { members, active } = useGroupSelection(group, id);
+  const { members, active, actionSlot, statusSlot, reviewScopes } = useGroupSelection(group, id);
+  const pane = useRef<HTMLDivElement>(null);
+  const [layout, setLayout] = useState<"stacked" | "actions" | "inline">("stacked");
+  useLayoutEffect(() => {
+    const element = pane.current;
+    if (!actionSlot || !element) return;
+    // A single scope selector leaves more room for actions than a tab strip.
+    const measure = () => {
+      const width = element.clientWidth;
+      if (reviewScopes && width >= 560) setLayout("inline");
+      else setLayout(width >= (reviewScopes ? 300 : 400) ? "actions" : "stacked");
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [actionSlot, reviewScopes]);
+  const setMenu = useCallback((reviewMenu: MenuItem[]) => group.state.setState({ reviewMenu }), [group]);
+  const slots = useMemo(
+    () =>
+      actionSlot
+        ? {
+            actions: layout === "stacked" ? null : actionSlot,
+            status: layout === "inline" ? statusSlot : null,
+            setMenu,
+          }
+        : null,
+    [actionSlot, statusSlot, layout, setMenu],
+  );
   const location = useViewLocation();
   const activeId = active?.decl.id;
   const shown = usePaneShown();
@@ -146,7 +239,7 @@ function GroupView({ group, id }: { group: WindowGroup; id: string }) {
   if (!active) return null;
   return (
     <VerbatimTextContext.Provider value={true}>
-      <div className={styles.view}>
+      <div ref={pane} className={styles.view}>
         {members
           .filter((m) => visited.has(m.decl.id) || m.decl.id === activeId)
           .map((member) => {
@@ -156,13 +249,16 @@ function GroupView({ group, id }: { group: WindowGroup; id: string }) {
               <div
                 key={member.decl.id}
                 className={styles.body}
-                role="tabpanel"
+                role={reviewScopes ? "region" : "tabpanel"}
                 id={`${id}-panel-${member.decl.id}`}
-                aria-labelledby={`${id}-tab-${member.decl.id}`}
+                aria-labelledby={reviewScopes ? undefined : `${id}-tab-${member.decl.id}`}
+                aria-label={reviewScopes ? (member.decl.tabTitle ?? member.decl.title) : undefined}
                 hidden={!selected}
               >
                 <ToolWindowShownProvider value={shown && selected}>
-                  <Body />
+                  <ReviewHeaderSlot.Provider value={selected ? slots : null}>
+                    <Body />
+                  </ReviewHeaderSlot.Provider>
                 </ToolWindowShownProvider>
               </div>
             );
@@ -179,11 +275,15 @@ function refresh(id: string, group: WindowGroup) {
   const selected = group.state.getState().selected;
   group.state.setState({
     members,
-    selected: selected && members.some((m) => m.decl.id === selected) ? selected : null,
+    reviewScopes: first?.decl.reviewScopes === true,
+    selected: selected && members.some((m) => m.decl.id === selected.id) ? selected : null,
   });
   const secondary = first?.decl.secondary === true;
+  const hasReview = !!first?.decl.group && ordered.some((member) => member.decl.review);
   const signature =
-    first && members.length ? JSON.stringify([first.decl.title, first.decl.location, secondary, first.icon]) : "";
+    first && members.length
+      ? JSON.stringify([first.decl.title, first.decl.location, secondary, first.icon, hasReview])
+      : "";
   if (signature === group.signature) return;
   group.dispose();
   group.signature = signature;
@@ -200,6 +300,12 @@ function refresh(id: string, group: WindowGroup) {
           useBadge: group.useBadge,
           component: first.decl.group ? group.component : first.component,
           headerContent: first.decl.group ? group.header : undefined,
+          headerActions: hasReview ? group.actions : undefined,
+          headerMenu: hasReview
+            ? function useReviewMenu() {
+                return group.state((s) => s.reviewMenu);
+              }
+            : undefined,
           tabsReplaceTitle: !!first.decl.group,
         })
       : () => {};
@@ -219,17 +325,28 @@ export function registerWindowView(
     group = {
       pluginId,
       members: new Map(),
-      state: create<WindowState>(() => ({ members: [], selected: null, fallback: null })),
+      state: create<WindowState>(() => ({
+        members: [],
+        selected: null,
+        fallback: null,
+        actionSlot: null,
+        reviewMenu: [],
+        statusSlot: null,
+        reviewScopes: false,
+      })),
       dispose: () => {},
       unsubscribe: () => {},
       signature: "",
       component: () => null,
       header: () => null,
+      actions: () => null,
       useBadge: () => null,
     };
     const current = group;
     group.component = () => <GroupView group={current} id={id} />;
-    group.header = () => <GroupTabs group={current} id={id} />;
+    group.header = () => <GroupHeader group={current} id={id} />;
+    const setSlot = (actionSlot: HTMLDivElement | null) => current.state.setState({ actionSlot });
+    group.actions = () => <div ref={setSlot} />;
     group.useBadge = () => useGroupBadge(current);
     group.unsubscribe = useContextKeys.subscribe(() => refresh(id, current));
     groups.set(id, group);
@@ -257,11 +374,16 @@ export function registerWindowView(
   };
 }
 
-/** A hidden view stays hidden; revealing a grouped view selects its own tab. */
+/** Opening a scope menu preserves its selection. An explicit view still selects that member. */
 export function revealWindowView(pluginId: string, view: string) {
+  if (view.startsWith("group:")) {
+    const id = pluginToolWindowId(pluginId, view);
+    const state = groups.get(id)?.state.getState();
+    if (state?.reviewScopes && state.members.length) toolWindowService().show(id, true);
+    return;
+  }
   const entry = windowsByView.get(viewKey(pluginId, view));
   if (!entry?.group.state.getState().members.some((m) => m.decl.id === view)) return;
-  writeSelectedView(entry.window, view);
-  entry.group.state.setState({ selected: view });
+  selectView(entry.group, entry.window, view);
   toolWindowService().show(entry.window, true);
 }

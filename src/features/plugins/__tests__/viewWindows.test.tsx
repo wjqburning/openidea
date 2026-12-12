@@ -87,6 +87,15 @@ it("collects one plugin's views in declaration order and renders only the select
   expect(screen.getByText("routes body")).not.toBeVisible();
 });
 
+it("uses a separate tab title while retaining the grouped window name", () => {
+  add("spring", { id: "routes", title: "Spring", tabTitle: "Routes", group: "framework" });
+  add("spring", { id: "beans", title: "Beans", group: "framework" });
+  const window = useContributions.getState().toolWindows.get(id)!;
+  render(<WindowContents window={window} />);
+  expect(window.title).toBe("Spring");
+  expect(screen.getAllByRole("tab").map((tab) => tab.textContent)).toEqual(["Routes", "Beans"]);
+});
+
 it("keeps other plugins and ungrouped views separate, even when their ids equal a group", () => {
   add("spring", { id: "routes", group: "framework" });
   add("other", { id: "routes", group: "framework" });
@@ -167,6 +176,63 @@ it("remembers the selected tab of a grouped plugin tool window across close and 
   expect(screen.getByText("beans body")).toBeVisible();
   // Avoid disposing the same declaration twice.
   disposers.pop();
+});
+
+it("starts on the first review scope and restores the last selection when reopened", async () => {
+  const base = { group: "framework", review: true };
+  const install = () => {
+    const mine = add("spring", {
+      ...base,
+      id: "mine",
+      title: "Reviews",
+      tabTitle: "Created by me",
+      reviewScopes: true,
+    });
+    const pending = add("spring", { ...base, id: "pending", title: "Needs my review" });
+    const all = add("spring", { ...base, id: "all", title: "All merge requests" });
+    const pane = render(<WindowContents window={useContributions.getState().toolWindows.get(id)!} />);
+    return { mine, pending, all, pane };
+  };
+  const saved = `openidea.plugins.groupTab.v1::${id}`;
+  const { mine, pending, all, pane } = install();
+  expect(screen.queryByRole("tab")).toBeNull();
+  expect(mine.mount).toHaveBeenCalledOnce();
+  expect(pending.mount).not.toHaveBeenCalled();
+  expect(all.mount).not.toHaveBeenCalled();
+  await userEvent.click(screen.getByRole("button", { name: "Created by me" }));
+  const entries = screen.getAllByRole("menuitemcheckbox");
+  expect(entries.map((entry) => entry.textContent)).toEqual(["Created by me", "Needs my review", "All merge requests"]);
+  expect(entries[0]).toHaveAttribute("aria-checked", "true");
+  await userEvent.click(entries[1]!);
+  expect(localStorage.getItem(saved)).toBe("pending");
+  act(() => revealWindowView("spring", "group:framework"));
+  expect(show).toHaveBeenCalledWith(id, true);
+  expect(screen.getByText("pending body")).toBeVisible();
+  expect(screen.getByText("mine body")).not.toBeVisible();
+  act(() => revealWindowView("spring", "mine"));
+  expect(screen.getByText("mine body")).toBeVisible();
+  expect(mine.mount).toHaveBeenCalledOnce();
+  await userEvent.click(screen.getByRole("button", { name: "Created by me" }));
+  await userEvent.click(screen.getByRole("menuitemcheckbox", { name: "All merge requests" }));
+  expect(localStorage.getItem(saved)).toBe("all");
+  const previous = useProject.getState().project;
+  try {
+    act(() =>
+      useProject.setState({ project: { root: "/other", name: "Other", isGit: true, trusted: true, settings: {} } }),
+    );
+    expect(screen.getByText("mine body")).toBeVisible();
+  } finally {
+    act(() => useProject.setState({ project: previous }));
+  }
+  expect(screen.getByText("all body")).toBeVisible();
+  pane.unmount();
+  disposers
+    .splice(0)
+    .reverse()
+    .forEach((dispose) => dispose());
+  install();
+  expect(screen.getByRole("button", { name: "All merge requests" })).toBeVisible();
+  expect(screen.getByText("all body")).toBeVisible();
 });
 
 it("updates SVG icons without changing tab order and withdraws registrations on disposal", () => {

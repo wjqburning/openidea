@@ -299,6 +299,29 @@ fn storage_quota_counts_utf8_keys_and_values_and_preserves_data_on_failure() {
 }
 
 #[test]
+fn reveal_review_group_requires_own_declared_scope_menu() {
+    let tmp = tempfile::tempdir().unwrap();
+    let api = api(tmp.path(), Arc::default());
+    let add = |plugin: &str, scopes: bool| {
+        api.shared.ui.insert(ide_extension::UiContribution {
+            plugin_id: plugin.into(),
+            point: "views".into(),
+            key: "mine".into(),
+            decl: serde_json::json!({"group": "changes", "review": true, "reviewScopes": scopes}),
+        })
+    };
+    let reveal = |view| api.reveal_view(Some("main"), view, true);
+    let _other = add("another", true);
+    let tabs = add(api.id(), false);
+    reveal("mine").unwrap();
+    assert!(matches!(reveal("group:changes"), Err(HostError::NotFound(_))));
+    drop(tabs);
+    let _menu = add(api.id(), true);
+    reveal("group:changes").unwrap();
+    assert!(matches!(reveal("group:unknown"), Err(HostError::NotFound(_))));
+}
+
+#[test]
 fn notification_actions_run_the_plugins_own_commands() {
     let tmp = tempfile::tempdir().unwrap();
     let api = api(tmp.path(), Arc::default());

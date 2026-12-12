@@ -2980,7 +2980,14 @@ impl views::Host for StoreData {
             return Ok(Err(e));
         }
         let client = self.invocation.client.clone();
-        Ok(self.host.reveal_view(client.as_deref(), &clip(view, 64), self.interactive).map_err(to_wit))
+        let target = match view.strip_prefix("group:") {
+            Some(group) if group.len() > 64 => {
+                return Ok(Err(wit::Error::Invalid("view group id exceeds 64 bytes".into())));
+            }
+            Some(_) => view,
+            None => clip(view, 64),
+        };
+        Ok(self.host.reveal_view(client.as_deref(), &target, self.interactive).map_err(to_wit))
     }
 
     fn set_badge(&mut self, view: String, badge: Option<String>) -> Fallible<()> {

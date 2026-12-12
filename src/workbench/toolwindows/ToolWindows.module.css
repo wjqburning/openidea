@@ -503,7 +503,11 @@
   display: flex;
   align-items: center;
   gap: var(--space-0-5);
-  opacity: 0;
+  --header-actions-opacity: 0;
+}
+.headerActions:not(:has([data-persistent-actions])),
+.headerActions:has([data-persistent-actions]) > button {
+  opacity: var(--header-actions-opacity);
   transition: opacity var(--dur) var(--ease);
 }
 .header > .headerActions {
@@ -533,11 +537,11 @@
 .window:hover .headerActions,
 .window:focus-within .headerActions,
 .headerActions:has([aria-expanded="true"]) {
-  opacity: 1;
+  --header-actions-opacity: 1;
 }
 /* No hover on a touch screen: the header actions stay visible. */
 :global(:root[data-touch]) .headerActions {
-  opacity: 1;
+  --header-actions-opacity: 1;
 }
 .body {
   flex: 1;

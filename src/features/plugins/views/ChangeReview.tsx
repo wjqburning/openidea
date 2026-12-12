@@ -1,15 +1,18 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useContext, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import type { FileDiff, ReviewModel, ReviewReply, ReviewRequest, ReviewTarget } from "@/bindings";
 import { executeAction } from "@/platform/actions";
 import { tx, VerbatimTextContext } from "@/platform/i18n";
-import { editorService, useContributions } from "@/workbench/contributions";
+import { editorService, maybeEditorService, useContributions } from "@/workbench/contributions";
 import {
   Button,
   EmptyState,
+  Icon,
   IconButton,
   SplitGroup,
   SplitHandle,
   SplitPanel,
+  Spinner,
   Tree,
   fileIconName,
   showContextMenu,
@@ -17,15 +20,25 @@ import {
 } from "@/ui";
 import { pluginsBackend } from "../backend";
 import { pluginDiffData } from "./contentTab";
-import { PluginView, treeNodes, type PluginViewProps, type TreeNode } from "./PluginView";
+import { reviewLineCommentContext, REVIEW_LINE_COMMENT } from "./reviewDiff";
+import { reviewToolbar, withReviewFilter } from "./reviewToolbar";
+import { PluginView, openItemMenu, viewItemProps, treeNodes, type PluginViewProps, type TreeNode } from "./PluginView";
 import { currentViewLocation, useViewLocation, useViewRevision } from "./viewStore";
+import { ReviewHeaderSlot } from "./viewWindows";
 import styles from "./ChangeReview.module.css";
 import viewStyles from "./PluginView.module.css";
 
 type Request = (request: ReviewRequest) => Promise<ReviewReply>;
+const REVIEW_LOAD_MORE = "openidea.loadMore";
 const message = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
-export function ChangeReview(props: PluginViewProps) {
+type ReviewProps = PluginViewProps & {
+  reviewInEditor?: boolean;
+  embeddedTab?: string;
+  initialComparisonKey?: string;
+};
+
+export function ChangeReview(props: ReviewProps) {
   const location = useViewLocation();
   return (
     <VerbatimTextContext.Provider value={true}>
@@ -34,7 +47,7 @@ export function ChangeReview(props: PluginViewProps) {
   );
 }
 
-function ReviewMount(props: PluginViewProps) {
+function ReviewMount(props: ReviewProps) {
   const { pluginId, view } = props;
   const [mount, setMount] = useState<string | null>();
   const [error, setError] = useState<string>();
@@ -65,40 +78,53 @@ function ReviewMount(props: PluginViewProps) {
     [pluginId, view, mount],
   );
   if (error) return <EmptyState title={tx("The plugin could not show this view")}>{error}</EmptyState>;
-  if (mount === null) return <PluginView {...props} />;
+  if (mount === null)
+    return props.embeddedTab ? (
+      <EmptyState title={tx("The plugin could not show this view")} />
+    ) : (
+      <PluginView {...props} />
+    );
   if (!mount || !request) return <EmptyState title={tx("Loading")} />;
-  return <ReviewPane pluginId={pluginId} view={view} mount={mount} request={request} />;
+  return <ReviewPane {...props} mount={mount} request={request} />;
+}
+
+function reviewPath(mount: string, comparison: string) {
+  return `plugin-diff:/review/${mount}/${encodeURIComponent(comparison)}/`;
 }
 
 function snapshot(diff: FileDiff, name: string, mount: string, comparison: string) {
   const data = pluginDiffData(diff, name, name);
   return {
     ...data,
-    path: data.path.replace("plugin-diff:/", `plugin-diff:/review/${mount}/${encodeURIComponent(comparison)}/`),
+    path: data.path.replace("plugin-diff:/", reviewPath(mount, comparison)),
   };
 }
 
 function ReviewPane({
   pluginId,
   view,
+  itemMenu,
+  label,
   mount,
   request,
-}: {
-  pluginId: string;
-  view: string;
+  reviewInEditor,
+  embeddedTab,
+  initialComparisonKey,
+}: ReviewProps & {
   mount: string;
   request: Request;
 }) {
   const [model, setModel] = useState<ReviewModel>();
+  const headerSlot = useContext(ReviewHeaderSlot);
   const [selected, setSelected] = useState<string>();
-  const [previewEnabled, setPreviewEnabled] = useState(true);
+  const [previewEnabled, setPreviewEnabled] = useState(!reviewInEditor);
   const [preview, setPreview] = useState<FileDiff | string>();
   const [error, setError] = useState<string>();
   const [reveal, setReveal] = useState<string>();
   const tree = useRef<TreeHandle>(null);
   const options = useRef<HTMLButtonElement>(null);
   const Diff = useContributions((state) => state.editorKinds.get("diff")?.component);
-  const revision = useViewRevision(pluginId, view);
+  const revision = useViewRevision(pluginId, embeddedTab ?? view);
   const location = useViewLocation();
   const live = useRef(false);
   const generation = useRef(0);
@@ -133,22 +159,31 @@ function ReviewPane({
     setError(undefined);
   }
 
-  function refresh(action?: ReviewRequest) {
+  function refresh(action?: ReviewRequest, filter?: { trigger: HTMLButtonElement; title: string }) {
     invalidate();
     const mine = generation.current;
     setRefreshing(true);
     enqueue(async () => {
       try {
-        if (action) await request(action);
+        if (action && filter) {
+          await withReviewFilter({ pluginId, ...filter }, () => request(action));
+        } else if (action) await request(action);
         if (!live.current || mine !== generation.current) return;
         const result = await request({ kind: "render" });
         if (!live.current || mine !== generation.current || result.kind !== "model") return;
         const data = result.value;
         setModel(data);
-        setSelected((key) => (data.rows.some((row) => row.item.key === key) ? key : undefined));
+        setSelected((key) =>
+          data.rows.some((row) => row.item.key === key)
+            ? key
+            : embeddedTab
+              ? data.rows.find((row) => row.file)?.item.key
+              : undefined,
+        );
         if (action?.kind === "locate") {
           const row = data.rows.find((r) => r.file?.comparisonKey === action.value);
           if (!row) {
+            setSelected(undefined);
             setError(tx("File not found"));
             return;
           }
@@ -168,8 +203,12 @@ function ReviewPane({
       generation.current++;
     };
   }, []);
+  const onRevision = useEffectEvent(() => {
+    // Locate before the first render so collapsed ancestors open and only the requested Diff loads.
+    refresh(!model && initialComparisonKey ? { kind: "locate", value: initialComparisonKey } : undefined);
+  });
   useEffect(() => {
-    refresh();
+    onRevision();
   }, [revision]);
 
   useEffect(() => {
@@ -208,7 +247,12 @@ function ReviewPane({
     });
   }
 
-  function activate(key: string) {
+  const previewInEditor = reviewInEditor && !previewEnabled;
+  const canComment = model?.toolbar.some((button) => button.id === REVIEW_LINE_COMMENT && button.enabled) === true;
+  const commentContext = (target: ReviewTarget) =>
+    canComment && location ? reviewLineCommentContext({ pluginId, view, mount, location, target }) : undefined;
+
+  function activate(key: string, eventType: string) {
     const entry = files.get(key);
     if (refreshing || !entry) return;
     const value: ReviewTarget = { rowKey: key, comparisonKey: entry.comparisonKey };
@@ -216,6 +260,15 @@ function ReviewPane({
     setError(undefined);
     enqueue(async () => {
       if (mine !== generation.current) return;
+      // The first click already requested the snapshot. Wait for it, then keep only that exact tab.
+      if (previewInEditor && eventType === "dblclick") {
+        const editor = maybeEditorService();
+        const active = editor?.activeInput?.();
+        if (editor && active?.kind === "diff" && active.path?.startsWith(reviewPath(mount, value.comparisonKey))) {
+          await editor.openInput(active, { preview: false, focus: true });
+        }
+        return;
+      }
       const reply = await request({ kind: "activate", value });
       if (
         live.current &&
@@ -223,9 +276,13 @@ function ReviewPane({
         reply.kind === "opened" &&
         location === currentViewLocation()
       ) {
+        const data = {
+          ...snapshot(reply.value.diff, reply.value.name ?? entry.name, mount, value.comparisonKey),
+          context: commentContext(value),
+        };
         await executeAction(
           "vcs.openDiff",
-          snapshot(reply.value.diff, reply.value.name ?? entry.name, mount, value.comparisonKey),
+          previewInEditor && eventType === "click" ? { ...data, preview: true } : data,
         );
       }
     });
@@ -240,9 +297,37 @@ function ReviewPane({
     const key = path.slice(prefix.length).split("/")[0];
     if (key) refresh({ kind: "locate", value: decodeURIComponent(key) });
   }
+  const page = model?.toolbar.find((button) => button.id === REVIEW_LOAD_MORE && button.enabled);
+  const { actions, choices, filters } = reviewToolbar(
+    model?.toolbar.filter(
+      (button) => button.id !== REVIEW_LINE_COMMENT && (button.id !== REVIEW_LOAD_MORE || !!error),
+    ) ?? [],
+  );
+  const slots = !files.size && (choices.length || filters.length) ? headerSlot : null;
+  // List entries can open keyed editor tabs. A selected entry must remain
+  // activatable after its tab is closed or another editor takes focus.
+  const listEntry = (node: TreeNode) => !!slots && !!reviewInEditor && !node.item.expandable && !node.children.length;
+  const setMenu = slots?.setMenu;
+  const reset = setMenu && actions.find((button) => button.id === "reset");
+  const onReset = useEffectEvent(() => {
+    if (reset?.enabled && !refreshing) refresh({ kind: "tree", value: { kind: "button", id: reset.id } });
+  });
+  useLayoutEffect(() => {
+    if (!setMenu || !reset) return;
+    setMenu([
+      {
+        label: reset.label,
+        verbatim: true,
+        icon: reset.icon ?? undefined,
+        disabled: !reset.enabled || refreshing,
+        run: () => onReset(),
+      },
+    ]);
+    return () => setMenu([]);
+  }, [setMenu, reset, refreshing]);
   if (!model) return <EmptyState title={error ?? tx("Loading")} />;
   const expanded = new Set(model.rows.filter((r) => r.item.expanded).map((r) => r.item.key));
-  const identity = JSON.stringify([pluginId, view]);
+  const identity = JSON.stringify([pluginId, embeddedTab ?? view]);
   const togglePreview = () => {
     setPreview(undefined);
     setPreviewEnabled((on) => !on);
@@ -251,6 +336,11 @@ function ReviewPane({
   const fileTree = (
     <Tree<TreeNode>
       handleRef={tree}
+      onEndReached={
+        page && !refreshing && !error
+          ? () => refresh({ kind: "tree", value: { kind: "button", id: page.id } })
+          : undefined
+      }
       aria-label={tx("Changes")}
       roots={roots}
       getKey={(node) => node.item.key}
@@ -278,26 +368,49 @@ function ReviewPane({
         refresh({ kind: "tree", value: { kind: isExpanded ? "expand" : "collapse", key: node.item.key } })
       }
       onSelectionChange={(_, node) => {
-        if (node) select(node.item.key);
+        if (!node) return;
+        if (listEntry(node)) setSelected(node.item.key);
+        else select(node.item.key);
       }}
-      onActivate={(node) => activate(node.item.key)}
+      activateOnSingleClick={(node) => listEntry(node) || (!!previewInEditor && files.has(node.item.key))}
+      onActivate={(node, event) => {
+        if (!listEntry(node)) return activate(node.item.key, event.type);
+        if (refreshing || event.type === "dblclick") return;
+        setError(undefined);
+        enqueue(async () => {
+          await request({ kind: "tree", value: { kind: "select", key: node.item.key } });
+        });
+      }}
+      onContextMenu={itemMenu ? (node, _, e) => node && openItemMenu(e, itemMenu, node.item.key) : undefined}
       multiSelect={false}
       speedSearchField
       className={styles.tree}
     />
   );
-  return (
-    <div className={styles.root} data-readonly-review aria-busy={refreshing}>
-      <div className={styles.toolbar} role="toolbar" aria-label={tx("Changes")}>
-        {model.toolbar.map((button) =>
+  const refreshButton = actions.find((button) => button.id === "refresh" && button.icon);
+  const toolbar = (
+    <div
+      className={slots?.actions ? styles.headerToolbar : styles.toolbar}
+      data-persistent-actions={slots?.actions ? "" : undefined}
+      role="toolbar"
+      aria-label={tx("Changes")}
+    >
+      {actions
+        .filter((button) => button !== reset)
+        .map((button) =>
           button.icon ? (
             <IconButton
               key={button.id}
               icon={button.icon}
               title={button.label}
               size="small"
+              aria-busy={(button === refreshButton && refreshing) || undefined}
+              aria-disabled={(button === refreshButton && refreshing) || undefined}
               disabled={!button.enabled}
-              onClick={() => refresh({ kind: "tree", value: { kind: "button", id: button.id } })}
+              onClick={() => {
+                if (button !== refreshButton || !refreshing)
+                  refresh({ kind: "tree", value: { kind: "button", id: button.id } });
+              }}
             />
           ) : (
             <Button
@@ -311,52 +424,111 @@ function ReviewPane({
             </Button>
           ),
         )}
-        <IconButton
-          ref={options}
-          icon="eye"
-          title={tx("View Options")}
+      {page && refreshing && !refreshButton && <Spinner size={14} />}
+      {files.size > 0 && (
+        <>
+          <IconButton
+            ref={options}
+            icon="eye"
+            title={tx("View Options")}
+            size="small"
+            aria-haspopup="menu"
+            onClick={() => {
+              const rect = options.current?.getBoundingClientRect();
+              if (rect)
+                showContextMenu({ x: rect.left, y: rect.bottom }, [
+                  { kind: "header", label: tx("Group By") },
+                  {
+                    label: tx("Directory"),
+                    checked: model.directory,
+                    run: () => refresh({ kind: "groupByDirectory", value: !model.directory }),
+                  },
+                  { kind: "separator" },
+                  {
+                    label: tx("Show Diff Preview"),
+                    checked: previewEnabled,
+                    run: togglePreview,
+                  },
+                ]);
+            }}
+          />
+          <IconButton
+            icon="editor-preview"
+            title={tx("Preview Diff")}
+            size="small"
+            pressed={previewEnabled}
+            onClick={togglePreview}
+          />
+          <IconButton icon="locate" title={tx("Select Opened File")} size="small" onClick={locateOpened} />
+          <IconButton
+            icon="expand-all"
+            title={tx("Expand All")}
+            size="small"
+            onClick={() => refresh({ kind: "expandAll" })}
+          />
+          <IconButton
+            icon="collapse-all"
+            title={tx("Collapse All")}
+            size="small"
+            onClick={() => refresh({ kind: "collapseAll" })}
+          />
+        </>
+      )}
+    </div>
+  );
+  const statuses = choices.length > 0 && (
+    <div
+      className={styles.choices}
+      data-inline={slots?.status ? true : undefined}
+      role="group"
+      aria-label={tx("Status")}
+    >
+      {choices.map((button) => (
+        <Button
+          key={button.key}
           size="small"
-          aria-haspopup="menu"
-          onClick={() => {
-            const rect = options.current?.getBoundingClientRect();
-            if (rect)
-              showContextMenu({ x: rect.left, y: rect.bottom }, [
-                { kind: "header", label: tx("Group By") },
-                {
-                  label: tx("Directory"),
-                  checked: model.directory,
-                  run: () => refresh({ kind: "groupByDirectory", value: !model.directory }),
-                },
-                { kind: "separator" },
-                {
-                  label: tx("Show Diff Preview"),
-                  checked: previewEnabled,
-                  run: togglePreview,
-                },
-              ]);
-          }}
-        />
-        <IconButton
-          icon="editor-preview"
-          title={tx("Preview Diff")}
-          size="small"
-          pressed={previewEnabled}
-          onClick={togglePreview}
-        />
-        <IconButton icon="locate" title={tx("Select Opened File")} size="small" onClick={locateOpened} />
-        <IconButton
-          icon="expand-all"
-          title={tx("Expand All")}
-          size="small"
-          onClick={() => refresh({ kind: "expandAll" })}
-        />
-        <IconButton
-          icon="collapse-all"
-          title={tx("Collapse All")}
-          size="small"
-          onClick={() => refresh({ kind: "collapseAll" })}
-        />
-      </div>
+          variant="ghost"
+          aria-pressed={button.selected}
+          disabled={!button.enabled}
+          onClick={() => refresh({ kind: "tree", value: { kind: "button", id: button.id } })}
+        >
+          <span>{button.label}</span>
+        </Button>
+      ))}
+    </div>
+  );
+  return (
+    <div
+      {...viewItemProps(pluginId, itemMenu, selected)}
+      aria-label={label}
+      className={styles.root}
+      data-readonly-review
+      aria-busy={refreshing}
+    >
+      {slots?.actions ? createPortal(toolbar, slots.actions) : toolbar}
+      {slots?.status ? createPortal(statuses, slots.status) : statuses}
+      {filters.length > 0 && (
+        <div className={styles.filters} role="group" aria-label={tx("Filters")}>
+          {filters.map((button) => (
+            <Button
+              key={button.id}
+              size="small"
+              variant="ghost"
+              title={button.label}
+              aria-haspopup="dialog"
+              disabled={!button.enabled}
+              onClick={(event) => {
+                const trigger = event.currentTarget;
+                trigger.focus({ preventScroll: true });
+                refresh({ kind: "tree", value: { kind: "button", id: button.id } }, { trigger, title: button.label });
+              }}
+            >
+              <span>{button.label}</span>
+              <Icon name="chevron-down" size={12} />
+            </Button>
+          ))}
+        </div>
+      )}
       {error && (
         <div className={viewStyles.error} role="alert">
           {error}
@@ -364,8 +536,11 @@ function ReviewPane({
       )}
       <div className={styles.content}>
         {previewEnabled ? (
-          <SplitGroup orientation="vertical" storageKey={`openidea.plugins.readonlyReview.${identity}`}>
-            <SplitPanel id={`${identity}-tree`} defaultSize="50%" minSize="100px">
+          <SplitGroup
+            orientation={embeddedTab ? "horizontal" : "vertical"}
+            storageKey={`openidea.plugins.readonlyReview.${identity}`}
+          >
+            <SplitPanel id={`${identity}-tree`} defaultSize={embeddedTab ? "28%" : "50%"} minSize="100px">
               {fileTree}
             </SplitPanel>
             <SplitHandle />
@@ -376,7 +551,11 @@ function ReviewPane({
                   input={{
                     kind: "diff",
                     key: target.comparisonKey,
-                    data: { ...snapshot(preview, file.name, mount, target.comparisonKey), embedded: true },
+                    data: {
+                      ...snapshot(preview, file.name, mount, target.comparisonKey),
+                      context: commentContext(target),
+                      embedded: true,
+                    },
                   }}
                 />
               ) : (

@@ -1,0 +1,203 @@
+.hint {
+  color: var(--fg-subtle);
+  font-size: var(--fs-small);
+  line-height: 1.5;
+}
+.filterInput {
+  flex: none;
+}
+.row,
+.activeRow {
+  padding: 0 8px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.activeRow {
+  color: var(--fg-strong);
+}
+.pickPopup {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  padding: var(--space-1-5);
+  width: min(300px, 85vw);
+  max-height: 60vh;
+}
+.popupList {
+  height: var(--pick-height);
+  min-height: 0;
+}
+.pickActions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--space-1);
+  border-top: 1px solid var(--border);
+  padding-top: var(--space-1-5);
+}
+.pickActions > :first-child {
+  margin-inline-end: auto;
+}
+
+.queryBox {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+.queryBox input {
+  width: 100%;
+  min-width: 0;
+}
+.pickPopup[data-layout="members"] {
+  width: min(238px, 85vw);
+  padding: 0;
+  gap: 0;
+}
+.pickPopup[data-layout="tags"] {
+  width: min(358px, 90vw);
+  gap: var(--space-2);
+}
+.pickPopup[data-layout="options"] {
+  width: min(232px, 85vw);
+}
+.pickPopup[data-layout="lookup"] {
+  width: min(308px, 90vw);
+}
+.pickHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: var(--space-3) var(--space-4);
+  border-bottom: 1px solid var(--border);
+  font-size: var(--fs-ui);
+}
+.pickPopup[data-layout="members"] .queryBox {
+  margin: var(--space-3);
+}
+.pickPopup[data-layout="tags"] .queryBox > svg {
+  position: absolute;
+  left: var(--space-2);
+  color: var(--fg-muted);
+  pointer-events: none;
+}
+.pickPopup[data-layout="tags"] .filterInput {
+  padding-left: 28px;
+}
+.pickHeading {
+  padding: var(--space-1) var(--space-3) var(--space-1);
+  color: var(--fg-muted);
+  font-size: var(--fs-small);
+}
+.pickCount {
+  position: absolute;
+  right: var(--space-2);
+  color: var(--link);
+  font-size: var(--fs-small);
+  pointer-events: none;
+}
+.queryBox:has(.pickCount) input {
+  padding-right: 78px;
+}
+.pickerCheck {
+  width: 100%;
+  height: 100%;
+  padding-inline: var(--space-4);
+  min-width: 0;
+}
+.pickerCheck > span:last-child {
+  overflow: hidden;
+}
+.pickLabel {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  white-space: nowrap;
+}
+.pickLabel > span:not(.pickDot) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.pickDescription {
+  font-size: var(--fs-small);
+  color: var(--fg-muted);
+  flex: 1;
+}
+.pickAvatar,
+.pickDot {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: calc(var(--h-list-row) - var(--space-1));
+  height: calc(var(--h-list-row) - var(--space-1));
+  border-radius: 50%;
+  background: var(--accent);
+  color: var(--fg-on-accent);
+  font-size: var(--fs-small);
+  font-weight: 600;
+}
+.pickAvatar[data-tone="1"] {
+  background: var(--danger);
+}
+.pickAvatar[data-tone="2"] {
+  background: var(--success);
+}
+.pickAvatar[data-tone="3"] {
+  background: var(--warning);
+}
+.pickDot {
+  width: 8px;
+  height: 8px;
+  margin-inline: var(--space-1);
+}
+.pickPopup:is([data-layout="members"], [data-layout="tags"]) .pickActions {
+  align-items: center;
+  padding: var(--space-2) var(--space-3);
+}
+.pickTools {
+  display: flex;
+  min-width: 0;
+}
+.pickTools button {
+  color: var(--link);
+}
+.optionLine {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  width: 100%;
+  height: 100%;
+  padding-inline: var(--space-2);
+}
+.optionLine[data-selected="true"] {
+  background: var(--bg-selected);
+}
+.optionLine svg {
+  color: var(--link);
+}
+.optionLine[data-selected="false"] svg {
+  visibility: hidden;
+}
+.pickPopup:is([data-layout="members"], [data-layout="tags"]) [role="option"] {
+  padding-inline: 0;
+  --bg-tree-selected: var(--bg-tree-hover, color-mix(in srgb, var(--fg-strong) 4%, transparent));
+}
+.pickPopup[data-layout="members"] .popupList {
+  --list-inset: 0px;
+}
+.pickPopup[data-layout="members"] [role="option"]:has(input:checked) {
+  background: var(--bg-selected);
+}
+.pickPopup[data-layout="tags"] .pickerCheck {
+  padding-inline: var(--space-2);
+}
+.pickPopup[data-layout="tags"] .pickerCheck > span:last-child {
+  flex: 1;
+}
+.pickPopup[data-layout="tags"] .pickDescription {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.pickPopup[data-layout="options"] [role="option"] {
+  padding: 0;
+}

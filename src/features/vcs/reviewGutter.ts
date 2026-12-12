@@ -44,6 +44,7 @@ export interface ReviewGutterState {
 }
 
 export interface ReviewGutterHandlers {
+  singleLine?: boolean;
   requestNewComment(range: LineRange): void;
   cancelNewComment(line: number): void;
   toggleComments(line: number): void;
@@ -292,7 +293,9 @@ export function reviewGutter(handlers: ReviewGutterHandlers): Extension {
         else if (action === "cancel") handlers.cancelNewComment(line);
         else if (action === "add") {
           const selected = selectionRange(view.state);
-          if (selected && selected.end === line && canCreateComment(s, selected)) handlers.requestNewComment(selected);
+          if (handlers.singleLine) handlers.requestNewComment({ start: line, end: line });
+          else if (selected && selected.end === line && canCreateComment(s, selected))
+            handlers.requestNewComment(selected);
           else startDrag(view, { kind: "new", anchor: line, head: line });
         } else if (action.startsWith("adjust-") && target.dataset.key) {
           const outline = s.outlines.find((o) => o.key === target.dataset.key);

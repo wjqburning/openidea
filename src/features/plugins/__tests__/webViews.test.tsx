@@ -5,6 +5,7 @@ import type { PluginInfo, ViewEvent } from "@/bindings";
 import { addFileIconProvider, fileIconName, registerExternalIcons } from "@/ui";
 import { provideEditorService, type EditorInput, type EditorService } from "@/workbench/contributions";
 import { useProject } from "@/platform/project";
+import { setCompactMode, useCompactMode } from "@/ui/density";
 import { isToolWindowVisible, resetToolWindowLayout, showToolWindow } from "@/workbench/toolwindows/store";
 import { ToolWindowLayout } from "@/workbench/toolwindows/ToolWindows";
 import {
@@ -222,6 +223,26 @@ describe("WebView", () => {
       );
     return { frame, posted, send };
   }
+
+  it("updates the list row height in the mounted frame when density changes", async () => {
+    const previous = useCompactMode.getState();
+    try {
+      setCompactMode(false);
+      const { view } = setup(false);
+      const { frame, posted } = await frameOf(view.container);
+      fireEvent.load(frame);
+      const rowTheme = (height: string) =>
+        expect.objectContaining({
+          theme: expect.objectContaining({ vars: expect.objectContaining({ "--openidea-list-row-height": height }) }),
+        });
+      expect(posted).toContainEqual(rowTheme("24px"));
+      act(() => setCompactMode(true));
+      expect(posted).toContainEqual(rowTheme("22px"));
+      expect(view.container.querySelector("iframe")).toBe(frame);
+    } finally {
+      act(() => setCompactMode(previous));
+    }
+  });
 
   it("loads the page sandboxed, from its URL, without clipboard access unless granted", async () => {
     const { view } = setup(false);

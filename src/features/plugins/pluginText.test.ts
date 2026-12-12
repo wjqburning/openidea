@@ -99,6 +99,15 @@ describe("localizeContributions", () => {
     expect(declaration.pages[0]!.title).toBe("Cancel");
   });
 
+  it("localizes grouped view tabs independently of the tool window title", () => {
+    const views = [item("a", "views", { title: "Codeup", group: "codeup", tabTitle: "Refresh" })];
+    expect(localizeContributions(views, { a: fr })[0]!.decl).toMatchObject({
+      title: "Codeup",
+      group: "codeup",
+      tabTitle: "Actualiser",
+    });
+  });
+
   it("keeps the names of secrets and translates their labels", () => {
     const secret = item("a", "secrets", { id: "k", name: "Refresh", label: "Cancel", description: "Refresh" });
     expect(localizeContributions([secret], { a: fr })[0]!.decl).toMatchObject({

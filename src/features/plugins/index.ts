@@ -25,6 +25,7 @@ import { providePluginThemePreviews, startPluginBridge } from "./bridge";
 import { ConsentDialogHost, provideConsentDialog } from "./consent";
 import { pluginLineMarkerGutter } from "./lineMarkerGutter";
 import { startViewUi } from "./uiPoints";
+import { registerPluginReviewDiff } from "./views/reviewDiff";
 import { syncPluginExecutors } from "./executors";
 import { showInstalledIntellijThemes } from "./intellijThemesDialogStore";
 import { startWorkspaceContains } from "./workspaceContains";
@@ -48,6 +49,7 @@ import {
 export function activate(): () => void {
   const disposers = [
     registerPluginsPage(),
+    registerPluginReviewDiff(),
     registerOverlay({ id: "plugins.consent", component: ConsentDialogHost }),
     registerOverlay({ id: "plugins.intellijThemes", component: IntellijThemesDialogHost }),
     provideConsentDialog(),

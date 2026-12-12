@@ -139,6 +139,8 @@ export interface TreeProps<T> {
 
   /** Enter / double-click on a leaf (or on nodes `activateExpandable` accepts). */
   onActivate?: (node: T, e: KeyboardEvent | MouseEvent) => void;
+  /** Activate these rows on the first click, including a repeated selection. */
+  activateOnSingleClick?: (node: T) => boolean;
   activateExpandable?: boolean | ((node: T) => boolean);
   /**
    * Jump to Source (F4 / ⌘↓) on the lead row. Without it the key activates like Enter; trees
@@ -170,6 +172,8 @@ export interface TreeProps<T> {
   /** The window's or dialog's initial focus (`[data-autofocus]`). */
   autoFocus?: boolean;
   handleRef?: Ref<TreeHandle>;
+  /** Request another batch when the visible viewport reaches the last few rows. */
+  onEndReached?: () => void;
   /** Context key set while the tree itself has keyboard focus. */
   focusContext?: string;
   empty?: ReactNode;
@@ -442,6 +446,27 @@ export function Tree<T>(props: TreeProps<T>) {
   });
   useEffect(() => virtualizer.measure(), [virtualizer, rowHeight]);
   const contentHeight = virtualizer.getTotalSize();
+
+  useEffect(() => {
+    const viewport = scrollRef.current;
+    const load = props.onEndReached;
+    if (!viewport || !load) return;
+    let fired = false;
+    const check = () => {
+      if (fired || !viewport.clientHeight || viewport.scrollTop + viewport.clientHeight < contentHeight - 3 * rowHeight)
+        return;
+      fired = true;
+      load();
+    };
+    const resize = new ResizeObserver(check);
+    resize.observe(viewport);
+    viewport.addEventListener("scroll", check);
+    return () => {
+      fired = true;
+      resize.disconnect();
+      viewport.removeEventListener("scroll", check);
+    };
+  }, [props.onEndReached, contentHeight, rowHeight, emptyState]);
 
   useEffect(() => {
     const tree = scrollRef.current;
@@ -953,6 +978,7 @@ export function Tree<T>(props: TreeProps<T>) {
             const detail = getDetail?.(row.node);
             const color = getColor?.(row.node);
             const tint = rowTint?.(row.node);
+            const singleClick = props.activateOnSingleClick?.(row.node);
             return (
               <div
                 key={v.key}
@@ -1002,9 +1028,11 @@ export function Tree<T>(props: TreeProps<T>) {
                 }}
                 // A finger opens with one tap (a folder opens or closes); the chevron toggles on its own.
                 onClick={
-                  touch
+                  touch || singleClick
                     ? (e) => {
-                        if ((e.target as Element).closest("[data-tree-toggle]")) return;
+                        if (singleClick && (e.detail > 1 || e.button !== 0 || (e.ctrlKey && isMacHost()))) return;
+                        if ((!singleClick || row.expandable) && (e.target as Element).closest("[data-tree-toggle]"))
+                          return;
                         activate(row, e);
                       }
                     : undefined

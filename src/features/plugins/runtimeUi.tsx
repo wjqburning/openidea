@@ -66,6 +66,7 @@ import {
   registerStatusItem,
 } from "@/workbench/contributions";
 import { pickItems, promptInput } from "@/workbench/inputDialogs";
+import { pickFilter, reviewFilter } from "./views/reviewToolbar";
 import { openRevisionComparison } from "@/workbench/gitActions";
 import { ask, confirm } from "@/workbench/messages";
 import { removeTask, upsertTask, useTasks } from "@/workbench/tasks";
@@ -602,7 +603,7 @@ function trackWorkbenchEvents(): () => void {
 const openPrompts = new Map<string, AbortController>();
 
 /** The user's answer in the shape `plugin_answer_prompt` takes: `null` when dismissed. */
-async function askUser(prompt: Prompt, signal: AbortSignal): Promise<string[] | null> {
+async function askUser(prompt: Prompt, signal: AbortSignal, pluginId: string): Promise<string[] | null> {
   switch (prompt.kind) {
     case "pickFile":
     case "pickDirectory": {
@@ -640,6 +641,8 @@ async function askUser(prompt: Prompt, signal: AbortSignal): Promise<string[] | 
         const anchored = await anchoredPick(prompt, signal);
         if (anchored) return anchored.answer;
       }
+      const filter = prompt.anchor ? undefined : reviewFilter(pluginId, prompt.title);
+      if (filter) return pickFilter(filter, prompt.items, prompt.multiple, signal);
       return pickItems({
         title: prompt.title,
         items: prompt.items,
@@ -650,6 +653,8 @@ async function askUser(prompt: Prompt, signal: AbortSignal): Promise<string[] | 
       });
     }
     case "input": {
+      const query = !prompt.multiline ? reviewFilter(pluginId, prompt.prompt)?.search?.takeInput() : undefined;
+      if (query !== undefined) return [query];
       const text = await promptInput({
         title: prompt.prompt,
         initial: prompt.value ?? "",
@@ -690,7 +695,7 @@ async function answerPrompt(promptId: string, prompt: Prompt, pluginId: string) 
   const answer =
     prompt.kind === "netPermission"
       ? await askNetPermission(pluginId, prompt.host, prompt.sessionOnly, controller.signal)
-      : await askUser(prompt, controller.signal);
+      : await askUser(prompt, controller.signal, pluginId);
   openPrompts.delete(promptId);
   if (controller.signal.aborted) return;
   await pluginsBackend()

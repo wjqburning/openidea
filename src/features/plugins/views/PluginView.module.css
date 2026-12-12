@@ -9,6 +9,35 @@
   min-height: 0;
 }
 
+.scope {
+  min-width: 0;
+  padding-inline: var(--space-1);
+  gap: var(--space-1);
+  font-size: var(--fs-ui);
+  font-weight: 600;
+  color: var(--fg-strong);
+}
+
+.scope > span {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.scope > svg {
+  flex: none;
+  color: var(--fg-muted);
+}
+
+.scopeStatus:not(:empty) {
+  display: flex;
+  align-items: center;
+  margin-left: var(--space-2);
+  padding-left: var(--space-2);
+  border-left: 1px solid var(--border);
+  min-width: 0;
+}
+
 .toolbar {
   display: flex;
   align-items: center;

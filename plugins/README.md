@@ -2617,6 +2617,67 @@ With `engines.openidea = "^1.23"`, set `review = true` on a native
 Each mount gets its own resource, even in two windows on the same project.
 Return `none` from `open` to use the ordinary view provider for that mount.
 
+Set `reviewInEditor = true` on the review view to start with the inline
+preview hidden. A single click reuses the editor’s preview tab for the
+read-only Diff. Double-click or press Enter to keep it open. Turning on
+the inline preview restores previews inside the tool window.
+
+Review toolbars can opt into status and filter rows by button ID. In grouped
+lists with these rows, the active tab's actions stay visible in the window
+header when space permits or in a separate row in narrow panes. The window's
+Options menu hosts the `reset` action. The `refresh` icon rotates while the
+view is busy unless reduced motion is enabled. File reviews keep the toolbar
+in the view. The host sends the original button ID on click and preserves
+declaration order within each row.
+
+- Use `openidea.choice.on.<key>` for a selected status and
+  `openidea.choice.off.<key>` for other statuses. Use a unique, stable
+  key per choice and return the new selection on the next render.
+- Use `openidea.filter.<key>` for a filter. During its button handler,
+  call `pick` or `pick-many` with the button label as the title to anchor
+  the picker to the button. In an anchored multi-select, item keys starting
+  with `openidea.checked.` start checked. The answer includes the full keys.
+  Other hosts can show regular buttons and a dialog.
+
+For a searchable single- or multiple-choice review filter, include an `openidea.search`
+item after the initial candidates. Its label is the search action for hosts
+with regular pickers. When selected, call `input` with the same filter title,
+then offer another pick with that title. Keep initial choices available,
+put search matches after the marker and use stable, unique keys. The host
+keeps the original search box open, forwards its debounced text to that
+input and merges matches by key. Include `openidea.more` to request another
+page near the end of the list. Return all matches so far after the marker,
+or include `openidea.error` with the lookup error as its label. Dismissing
+the picker cancels the choice. In a multi-select, search and paging answers
+also include the currently checked keys. Return those items with stable keys
+even when the next query hides them. Other plugin prompts keep their normal UI.
+
+Use the search marker's description to select a layout. `members` uses its
+label as the heading and displays initials, names and a select-all action.
+`tags` displays descriptions and a color dot for keys of the form
+`tag:#rrggbb:<id>` after any checked prefix. Include `openidea.new` and
+`openidea.manage` items to expose footer actions. `lookup` displays a
+compact searchable list. For a short multi-select without search, prefix
+every key with `openidea.option.` after any checked prefix. Clicking
+outside applies the choices and Escape cancels. Keyboard users can toggle
+the active option with Space and apply with Enter.
+
+An enabled toolbar entry with ID `openidea.loadMore` requests automatic
+paging. When the visible tree is within three rows of the end, the host
+sends the corresponding button event and renders the next snapshot.
+Append rows with stable keys and remove the entry at the end. On failure,
+replace it with a manual retry action. Hosts without this feature display
+the entry as a regular button, so provide a meaningful label.
+
+An enabled toolbar entry with ID `add-line-comment` opts the current model
+into a native Diff gutter and context-menu action. The host consumes the
+entry and does not draw a separate toolbar button. When invoked from a Diff,
+the host sends a `tree(message)` event with JSON containing `rowKey`,
+`comparisonKey`, `side` (`left` or `right`) and zero-based `line`.
+The event requires a live mount with the exact row and comparison and is
+interactive, so the guest can use the native multiline input dialog.
+Validate the line against the immutable text before using it.
+
 Return groups before their children. Keep grouping and expansion on the
 resource. The host renders the tree, handles selection and requests a preview
 only for the selected file while the preview is visible. Echo both target
@@ -2724,7 +2785,16 @@ tabs in manifest declaration order. The tabs replace the tool-window title in
 the native header, using the same insets as built-in tabbed windows such as
 Commit; no extra tab strip is added above the view content. The first declaration supplies the window's
 title, icon, default location and `secondary`, even when that view is hidden; the window
-is absent when all its tabs are hidden. Group ids follow the same rules as
+is absent when all its tabs are hidden. A grouped tool window view can set
+`tabTitle` (API 1.23) to label its tab separately from its `title`.
+Set `reviewScopes = true` on the first grouped review view to display the
+views in a scope menu in declaration order. The menu restores the project's
+last selected view, defaulting to the first visible scope. The active scope's status
+buttons appear beside the menu when space permits. Narrow panes show them
+on the row below. For this menu, `host::reveal_view("group:<group-id>")`
+opens the tool window without changing its selected scope. Pass a view id
+to select a specific member instead.
+Group ids follow the same rules as
 view ids and are scoped to the declaring plugin. Tabs load on first selection
 and keep their content mounted while they apply, preserving web-view state
 when switching tabs. Ungrouped views keep their
@@ -2818,6 +2888,11 @@ values (the body already uses the text colour, UI font and size):
 | `--openidea-accent`, `--openidea-fg-on-accent`                                                                    | Accent and text on it                                            |
 | `--openidea-danger`, `--openidea-warning`, `--openidea-success`, `--openidea-info`                                | Status colours                                                   |
 | `--openidea-change-added`, `--openidea-change-modified`, `--openidea-change-deleted`                              | API 1.10: the editor's VCS change markers                        |
+| `--openidea-list-row-height`                                                                                      | Web views and tabs: current list row height, including density   |
+| `--openidea-field-height`, `--openidea-button-height`, `--openidea-control-height`, `--openidea-toolbar-radius`   | Field, button and small control heights, toolbar corner radius   |
+| `--openidea-bg-field`, `--openidea-bg-button`, `--openidea-border-button`, `--openidea-fg-faint`                  | Input fields, secondary buttons and disabled text                |
+| `--openidea-bg-button-primary`, `--openidea-bg-button-primary-hover`, `--openidea-fg-button-primary`              | Primary button surface, hover and text                           |
+| `--openidea-bg-toolbar-hover`, `--openidea-bg-checkbox`, `--openidea-border-checkbox`                             | Toolbar hover and checkbox colours                               |
 | `--openidea-font-ui`, `--openidea-font-mono`, `--openidea-font-size`                                              | Fonts (web fonts the IDE bundles are not available in the frame) |
 
 Scripts get the same as `openidea.theme` (`{ dark, vars }`) and
@@ -3247,6 +3322,23 @@ params, visible }`), `onChange(fn)`, and `close()`, and `openidea.postMessage`
 `ViewEvent::tab_message` rather than broadcast `ViewEvent::Message`, alongside
 `ViewEvent::tab_visibility` and `ViewEvent::tab_closed`). Built-in icon names
 that are not recognized by the IDE fall back to the default `plugin` icon.
+
+Set `review = true` on a web tab with plugin code to embed one
+[read-only change review](#read-only-change-reviews). Reserve an element in
+the page and call `await openidea.tab.review(element, revision)` with an
+unsigned 32-bit comparison revision. The workbench renders its native tree
+and Diff outside the sandbox, within the visible bounds of the element.
+Pass an optional third argument, the file's comparison key, to locate and
+preview that file on mount. The provider receives a locate event before
+the first render and should expand its ancestors. Resizing the element or
+refreshing the tree does not reapply the initial selection.
+Hiding the element preserves the selection. Change the revision to replace
+the comparison or call `await openidea.tab.review(null)` to release it.
+
+The provider receives `tab:<tabId>:<revision>:<key>` in `open`. The host
+supplies the declared tab ID and the active tab's key, which may contain
+colons. Check the key and revision against your tab state before returning
+the review resource. File contents go directly to the native review.
 
 #### Custom run configuration forms
 

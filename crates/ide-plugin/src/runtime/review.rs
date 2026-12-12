@@ -232,6 +232,23 @@ pub(super) struct Mount {
     buttons: HashSet<String>,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct LineComment {
+    row_key: String,
+    comparison_key: String,
+    #[serde(rename = "side")]
+    _side: CommentSide,
+    line: u32,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum CommentSide {
+    Left,
+    Right,
+}
+
 impl Mount {
     fn event(&self, request: ReviewRequest) -> Result<wit::Event, CallError> {
         use ReviewRequest as R;
@@ -241,7 +258,14 @@ impl Mount {
                     ViewEvent::Select { key } | ViewEvent::Expand { key } | ViewEvent::Collapse { key } => {
                         self.rows.contains_key(key)
                     }
-                    ViewEvent::Button { id } => self.buttons.contains(id),
+                    ViewEvent::Button { id } => id != "add-line-comment" && self.buttons.contains(id),
+                    ViewEvent::Message { text } if text.len() <= 4096 && self.buttons.contains("add-line-comment") => {
+                        serde_json::from_str::<LineComment>(text).is_ok_and(|comment| {
+                            comment.line < u32::MAX
+                                && self.rows.get(&comment.row_key).and_then(Option::as_ref)
+                                    == Some(&comment.comparison_key)
+                        })
+                    }
                     _ => false,
                 } =>
             {
@@ -365,9 +389,14 @@ impl Runtime {
                     R::Activate(target) => Some(Activation { target: target.clone(), opened: None }),
                     _ => None,
                 };
+                // The workbench can locate an initial file or fill the viewport without a user gesture.
+                let user_invoked = !matches!(&event, R::Locate(_))
+                    && !matches!(&event, R::Tree(ViewEvent::Button { id }) if id == "openidea.loadMore");
                 let event = mount.event(event)?;
                 let (result, opened) = self.call(inv, self.limits.timeout, |e, store| {
                     let ctx = store.data_mut().new_invocation()?;
+                    store.data_mut().interactive = true;
+                    store.data_mut().user_invoked = user_invoked;
                     store.data_mut().review_activation = activation;
                     let result = e.review.as_ref().unwrap().review_view().call_handle(
                         &mut *store,

@@ -80,12 +80,29 @@ pub async fn plugin_view_event(
     blocking(move || plugins.view_event(&plugin_id, &view, event, invocation)).await
 }
 
+pub struct ReviewWindow {
+    client: String,
+    lifetime: ide_core::CancellationToken,
+}
+
 impl PluginHost {
+    /// Capture before resolving the project or crossing the blocking boundary.
+    pub fn review_window(&self, window: &str) -> IdeResult<ReviewWindow> {
+        let mut windows = self.review_windows.lock();
+        if self.shared.client_closed(window) {
+            return Err(IdeError::cancelled());
+        }
+        let lifetime = windows.entry(window.to_owned()).or_default().clone();
+        Ok(ReviewWindow { client: window.to_owned(), lifetime })
+    }
+
     pub(super) fn close_reviews(&self, window: &str) {
+        // Queue the drop before a reopened window can acquire a new lifetime.
+        let mut windows = self.review_windows.lock();
+        let Some(lifetime) = windows.remove(window) else { return };
+        lifetime.cancel();
         for plugin in self.plugins.read().values() {
-            if let Some(actor) = plugin.runtime.lock().as_ref()
-                && (actor.has_reviews() || actor.is_busy())
-            {
+            if let Some(actor) = plugin.runtime.lock().as_ref() {
                 let window = window.to_owned();
                 actor.post(move |runtime| runtime.close_reviews(&window), |_| {});
             }
@@ -98,19 +115,41 @@ impl PluginHost {
         view: &str,
         mount: String,
         request: ReviewRequest,
-        invocation: Invocation,
+        window: ReviewWindow,
+        root: std::path::PathBuf,
     ) -> IdeResult<ReviewReply> {
-        if !self
-            .ui
-            .items(super::ui_points::VIEWS, Some(id))
-            .iter()
-            .any(|item| item.key == view && item.decl["review"] == true)
-        {
+        if window.lifetime.is_cancelled() {
+            return Err(IdeError::cancelled());
+        }
+        let invocation =
+            Invocation { client: Some(window.client), workspace_root: Some(root), ..Invocation::default() };
+        // A web tab supplies only a revision. The workbench binds its own tab id
+        // and key to the mount. Keys can themselves contain colons.
+        let (point, declaration) = if let Some(target) = view.strip_prefix("tab:") {
+            let mut parts = target.splitn(3, ':');
+            let tab = parts.next().unwrap_or_default();
+            let revision = parts.next().unwrap_or_default();
+            let key = parts.next().unwrap_or_default();
+            if revision.parse::<u32>().is_err() || ide_plugin::validate_web_tab_key(key).is_err() {
+                return Err(IdeError::invalid("invalid web tab review"));
+            }
+            (super::ui_points::WEB_TABS, tab)
+        } else {
+            (super::ui_points::VIEWS, view)
+        };
+        if !self.ui.items(point, Some(id)).iter().any(|item| item.key == declaration && item.decl["review"] == true) {
             return Err(IdeError::not_found("unknown review view"));
         }
         let view = view.to_owned();
         let reply = self.code_call(id, invocation, "reviewing changes", move |rt, inv| {
-            rt.review(&view, &mount, request.clone(), inv)
+            if window.lifetime.is_cancelled() {
+                return Err(ide_plugin::CallError::Guest(ide_plugin::GuestError::Stale));
+            }
+            let reply = rt.review(&view, &mount, request.clone(), inv)?;
+            if window.lifetime.is_cancelled() {
+                return Err(ide_plugin::CallError::Guest(ide_plugin::GuestError::Stale));
+            }
+            Ok(reply)
         })?;
         if let ReviewReply::Diff(diff) | ReviewReply::Opened { diff, .. } = &reply {
             super::execution::validate_file_diff(diff).map_err(|err| IdeError::invalid(err.to_string()))?;
@@ -133,8 +172,9 @@ pub async fn plugin_review(
     request: ReviewRequest,
 ) -> IdeResult<ReviewReply> {
     let plugins = plugins.clone();
-    let invocation = view_invocation(host, window, None, None)?;
-    blocking(move || plugins.review(&plugin_id, &view, mount, request, invocation)).await
+    let scope = plugins.review_window(window)?;
+    let root = host.project(window)?.root.clone();
+    blocking(move || plugins.review(&plugin_id, &view, mount, request, scope, root)).await
 }
 
 /// The Services pane of node `key` of a plugin's `location = "services"` view.

@@ -654,10 +654,14 @@ export { withPluginSetting } from "./settings";
 interface ViewDecl {
   id: string;
   title: string;
+  tabTitle?: string;
   icon?: string | null;
   location: ToolWindowAnchor | "services";
   detail?: boolean;
   review?: boolean;
+  reviewScopes?: boolean;
+  reviewInEditor?: boolean;
+  reviewGeneration?: string;
   header?: "default" | "none" | null;
   web?: string;
   group?: string | null;
@@ -778,7 +782,14 @@ function projectView(pluginId: string, decl: ViewDecl, index: number): () => voi
             header={decl.header === "none" ? "none" : "default"}
           />
         ) : decl.review ? (
-          <ChangeReview pluginId={pluginId} view={decl.id} label={decl.title} itemMenu={itemMenu} />
+          <ChangeReview
+            key={decl.reviewGeneration}
+            reviewInEditor={decl.reviewInEditor}
+            pluginId={pluginId}
+            view={decl.id}
+            label={decl.title}
+            itemMenu={itemMenu}
+          />
         ) : (
           <PluginView pluginId={pluginId} view={decl.id} detail={decl.detail} label={decl.title} itemMenu={itemMenu} />
         ),

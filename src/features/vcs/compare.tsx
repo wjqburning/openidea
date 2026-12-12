@@ -168,8 +168,10 @@ export function registerCompareActions(): () => void {
       when: "projectOpen",
       hidden: true,
       run: ({ arg }) => {
-        const data = arg as DiffData | undefined;
-        if (data && typeof data.path === "string" && data.left && data.right) return openDiff(data);
+        const data = arg as (DiffData & { preview?: boolean }) | undefined;
+        if (!data || typeof data.path !== "string" || !data.left || !data.right) return;
+        const { preview, ...diff } = data;
+        return preview === true ? openDiff(diff, { preview: true, focus: false }) : openDiff(diff);
       },
     },
     {

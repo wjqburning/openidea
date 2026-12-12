@@ -254,10 +254,68 @@
     onChange: listen(runConfigListeners),
   });
 
+  // The native review stays outside the sandbox. File contents never cross the frame boundary.
+  let detachReview;
+  const review = (element, revision, initialComparisonKey) => {
+    detachReview?.();
+    detachReview = undefined;
+    if (!element) return call("tab.review", { revision: null });
+    let frame = 0;
+    let last;
+    const report = () => {
+      frame = 0;
+      const rect = element.getBoundingClientRect();
+      let left = Math.max(0, rect.left);
+      let top = Math.max(0, rect.top);
+      let right = Math.min(innerWidth, rect.right);
+      let bottom = Math.min(innerHeight, rect.bottom);
+      // Keep the host surface inside scrolling containers, clear of fixed page controls.
+      for (let parent = element.parentElement; parent; parent = parent.parentElement) {
+        const style = getComputedStyle(parent);
+        if (style.overflowX === "visible" && style.overflowY === "visible") continue;
+        const bounds = parent.getBoundingClientRect();
+        if (style.overflowX !== "visible") {
+          left = Math.max(left, bounds.left);
+          right = Math.min(right, bounds.right);
+        }
+        if (style.overflowY !== "visible") {
+          top = Math.max(top, bounds.top);
+          bottom = Math.min(bottom, bounds.bottom);
+        }
+      }
+      const hidden = !element.isConnected || getComputedStyle(element).visibility !== "visible";
+      const width = hidden ? 0 : Math.max(0, right - left);
+      const height = hidden ? 0 : Math.max(0, bottom - top);
+      const box = { revision, initialComparisonKey, left, top, width, height };
+      const key = JSON.stringify(box);
+      if (key === last) return;
+      last = key;
+      return call("tab.review", box);
+    };
+    const schedule = () => {
+      if (!frame) frame = requestAnimationFrame(() => report()?.catch(console.warn));
+    };
+    const resize = new ResizeObserver(schedule);
+    resize.observe(element);
+    const mutation = new MutationObserver(schedule);
+    mutation.observe(document.documentElement, { attributes: true, childList: true, subtree: true });
+    window.addEventListener("scroll", schedule, true);
+    window.addEventListener("resize", schedule);
+    detachReview = () => {
+      resize.disconnect();
+      mutation.disconnect();
+      cancelAnimationFrame(frame);
+      window.removeEventListener("scroll", schedule, true);
+      window.removeEventListener("resize", schedule);
+    };
+    return report();
+  };
+
   /** The keyed web editor tab hosting this page (`[[contributes.webTabs]]`, API 1.23). */
   const tabApi = Object.freeze({
     /** `{ tabId, key, title, params, visible }` of this tab. */
     get: () => call("tab.get"),
+    review,
     /** Called when `title`, `params`, or `visible` changes. */
     onChange: listen(tabListeners),
     /** Closes this tab. */
