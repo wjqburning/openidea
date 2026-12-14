@@ -17,16 +17,6 @@ const SANDBOX_THEME_TOKENS = {
   "--openidea-bg-hover": "--bg-hover",
   "--openidea-bg-selected": "--bg-tree-selected",
   "--openidea-bg-input": "--bg-input",
-  "--openidea-bg-field": "--bg-field",
-  "--openidea-bg-button": "--bg-button",
-  "--openidea-border-button": "--border-button",
-  "--openidea-bg-button-primary": "--bg-button-primary",
-  "--openidea-bg-button-primary-hover": "--bg-button-primary-hover",
-  "--openidea-fg-button-primary": "--fg-button-primary",
-  "--openidea-bg-toolbar-hover": "--bg-toolbar-hover",
-  "--openidea-border-checkbox": "--border-checkbox",
-  "--openidea-bg-checkbox": "--bg-checkbox",
-  "--openidea-fg-faint": "--fg-faint",
   "--openidea-fg": "--fg",
   "--openidea-fg-strong": "--fg-strong",
   "--openidea-fg-muted": "--fg-muted",
@@ -44,14 +34,10 @@ const SANDBOX_THEME_TOKENS = {
   "--openidea-change-deleted": "--gutter-deleted",
 } as const;
 
-const SANDBOX_STYLE_TOKENS = {
+const SANDBOX_FONT_TOKENS = {
   "--openidea-font-ui": "--font-ui",
   "--openidea-font-mono": "--font-mono",
   "--openidea-font-size": "--fs-ui",
-  "--openidea-field-height": "--h-field",
-  "--openidea-button-height": "--h-button",
-  "--openidea-control-height": "--h-control",
-  "--openidea-toolbar-radius": "--radius-toolbar-button",
 } as const;
 
 export interface SandboxFrameTheme {
@@ -74,7 +60,7 @@ export function sandboxFrameTheme(root: HTMLElement = document.documentElement):
   }
   if (typeof getComputedStyle !== "undefined") {
     const css = getComputedStyle(root);
-    for (const [name, token] of Object.entries(SANDBOX_STYLE_TOKENS)) {
+    for (const [name, token] of Object.entries(SANDBOX_FONT_TOKENS)) {
       const v = css.getPropertyValue(token).trim();
       if (v && safeCssValue(v)) vars[name] = v;
     }

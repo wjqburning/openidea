@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event";
 import type { PluginInfo, ViewEvent } from "@/bindings";
 import { addFileIconProvider, fileIconName, registerExternalIcons } from "@/ui";
 import { provideEditorService, type EditorInput, type EditorService } from "@/workbench/contributions";
+import { useFormFactor } from "@/platform/formFactor";
 import { useProject } from "@/platform/project";
 import { setCompactMode, useCompactMode } from "@/ui/density";
 import { isToolWindowVisible, resetToolWindowLayout, showToolWindow } from "@/workbench/toolwindows/store";
@@ -224,26 +225,6 @@ describe("WebView", () => {
     return { frame, posted, send };
   }
 
-  it("updates the list row height in the mounted frame when density changes", async () => {
-    const previous = useCompactMode.getState();
-    try {
-      setCompactMode(false);
-      const { view } = setup(false);
-      const { frame, posted } = await frameOf(view.container);
-      fireEvent.load(frame);
-      const rowTheme = (height: string) =>
-        expect.objectContaining({
-          theme: expect.objectContaining({ vars: expect.objectContaining({ "--openidea-list-row-height": height }) }),
-        });
-      expect(posted).toContainEqual(rowTheme("24px"));
-      act(() => setCompactMode(true));
-      expect(posted).toContainEqual(rowTheme("22px"));
-      expect(view.container.querySelector("iframe")).toBe(frame);
-    } finally {
-      act(() => setCompactMode(previous));
-    }
-  });
-
   it("loads the page sandboxed, from its URL, without clipboard access unless granted", async () => {
     const { view } = setup(false);
     const { frame } = await frameOf(view.container);
@@ -252,6 +233,55 @@ describe("WebView", () => {
     expect(frame.getAttribute("allow")).toBeNull();
     // A custom editor's page is not the tool window or dialog focus target.
     expect(frame.hasAttribute("data-autofocus")).toBe(false);
+  });
+
+  it("posts native control values and density changes without replacing the frame", async () => {
+    const root = document.documentElement;
+    const style = root.getAttribute("style");
+    const compact = useCompactMode.getState();
+    const factor = useFormFactor.getState();
+    root.style.setProperty("--bg-field", "rgb(1, 2, 3)");
+    root.style.setProperty("--bg-button-primary", "rgb(4, 5, 6)");
+    root.style.setProperty("--h-field", "28px");
+    root.style.setProperty("--radius-toolbar-button", "6px");
+    const { view } = setup(false);
+    try {
+      const { frame, posted } = await frameOf(view.container);
+      fireEvent.load(frame);
+      const latest = () => posted.findLast((message) => message.theme);
+      expect(latest()).toMatchObject({
+        theme: {
+          vars: {
+            "--openidea-bg-field": "rgb(1, 2, 3)",
+            "--openidea-bg-button-primary": "rgb(4, 5, 6)",
+            "--openidea-h-field": "28px",
+            "--openidea-radius-toolbar-button": "6px",
+            "--openidea-list-row-height": "24px",
+          },
+        },
+      });
+      root.style.setProperty("--bg-button-primary", "rgb(7, 8, 9)");
+      await waitFor(() =>
+        expect(latest()).toMatchObject({ theme: { vars: { "--openidea-bg-button-primary": "rgb(7, 8, 9)" } } }),
+      );
+      const row = (height: number) =>
+        expect(latest()).toMatchObject({ theme: { vars: { "--openidea-list-row-height": `${height}px` } } });
+      act(() => setCompactMode(true));
+      row(22);
+      act(() => useFormFactor.setState({ touch: true }));
+      row(36);
+      act(() => useFormFactor.setState({ touch: false }));
+      row(22);
+      act(() => setCompactMode(false));
+      row(24);
+      expect(view.container.querySelector("iframe")).toBe(frame);
+    } finally {
+      view.unmount();
+      if (style === null) root.removeAttribute("style");
+      else root.setAttribute("style", style);
+      setCompactMode(compact);
+      useFormFactor.setState(factor);
+    }
   });
 
   it("uses the binary editor's own path for messages to plugin code", async () => {
