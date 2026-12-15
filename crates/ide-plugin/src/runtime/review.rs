@@ -129,16 +129,16 @@ impl TryFrom<wit::Review> for ReviewModel {
                     {
                         return Err(invalid("invalid review file or duplicate comparison"));
                     }
-                    use wit::ChangeStatus as S;
-                    let status = match f.status {
-                        S::Added => ReviewStatus::Added,
-                        S::Modified => ReviewStatus::Modified,
-                        S::Deleted => ReviewStatus::Deleted,
-                        S::Renamed => ReviewStatus::Renamed,
-                        S::Copied => ReviewStatus::Copied,
-                        S::Untracked => ReviewStatus::Untracked,
-                        S::Conflicted => ReviewStatus::Conflicted,
-                        S::TypeChanged => ReviewStatus::TypeChanged,
+                    let status = match f.status.as_str() {
+                        "added" => ReviewStatus::Added,
+                        "deleted" => ReviewStatus::Deleted,
+                        "renamed" => ReviewStatus::Renamed,
+                        "copied" => ReviewStatus::Copied,
+                        "untracked" => ReviewStatus::Untracked,
+                        "conflicted" => ReviewStatus::Conflicted,
+                        "type-changed" => ReviewStatus::TypeChanged,
+                        // `modified`, and statuses added after this IDE.
+                        _ => ReviewStatus::Modified,
                     };
                     (f.item, Some(ReviewFile { name: f.file_name, comparison_key: f.comparison_key, status }))
                 }
@@ -186,7 +186,7 @@ impl TryFrom<wit::Review> for ReviewModel {
         if model.status.as_ref().is_some_and(|s| s.len() > 4096) {
             return Err(invalid("review status too long"));
         }
-        Ok(Self { rows, toolbar, status: model.status, directory: matches!(model.grouping, wit::Grouping::Directory) })
+        Ok(Self { rows, toolbar, status: model.status, directory: model.grouping != "flat" })
     }
 }
 
@@ -207,11 +207,18 @@ impl change_review_views::Host for StoreData {
         let Some(activation) = &mut self.review_activation else {
             return Ok(Err(wit_types::Error::Invalid("outside review activation".into())));
         };
-        if activation.opened.is_some() || !activation.target.matches(&target) {
-            return Ok(Err(wit_types::Error::Stale));
+        Ok(activation.capture(&target, diff.into(), name))
+    }
+}
+
+impl Activation {
+    fn capture(&mut self, target: &wit::Target, diff: FileDiff, name: Option<String>) -> Result<(), wit_types::Error> {
+        if self.opened.is_some() || !self.target.matches(target) {
+            return Err(wit_types::Error::Stale);
         }
-        activation.opened = Some(ReviewReply::Opened { diff: diff.into(), name });
-        Ok(Ok(()))
+        crate::validate_file_diff(&diff, name.as_deref()).map_err(crate::wit_host::to_wit)?;
+        self.opened = Some(ReviewReply::Opened { diff, name });
+        Ok(())
     }
 }
 
@@ -272,9 +279,7 @@ impl Mount {
                 wit::Event::Tree(event_to_wit_view(e))
             }
             R::Activate(t) => wit::Event::Tree(event_to_wit_view(ViewEvent::Activate { key: t.row_key })),
-            R::GroupByDirectory(on) => {
-                wit::Event::SetGrouping(if on { wit::Grouping::Directory } else { wit::Grouping::Flat })
-            }
+            R::GroupByDirectory(on) => wit::Event::SetGrouping(if on { "directory" } else { "flat" }.into()),
             R::ExpandAll => wit::Event::ExpandAll,
             R::CollapseAll => wit::Event::CollapseAll,
             R::Locate(key) if valid(&key) => wit::Event::Locate(key),
@@ -382,6 +387,10 @@ impl Runtime {
                     wit::PreviewBody::Message(text) if text.len() <= 4096 => Ok(ReviewReply::Message(text)),
                     wit::PreviewBody::Message(_) => Err(invalid("review message too long")),
                     wit::PreviewBody::Diff(diff) => Ok(ReviewReply::Diff(diff.into())),
+                    wit::PreviewBody::Other(e) => Ok(ReviewReply::Message(format!(
+                        "This preview needs a newer version of OpenIDEA ({}).",
+                        e.kind.chars().take(64).collect::<String>()
+                    ))),
                 }
             }
             event => {
@@ -431,5 +440,27 @@ impl Runtime {
 
     pub(crate) fn has_reviews(&self) -> bool {
         !self.reviews.is_empty()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn invalid_open_does_not_consume_the_activation() {
+        let target = wit::Target { row_key: "file".into(), comparison_key: "pair".into() };
+        let mut activation = Activation {
+            target: ReviewTarget { row_key: target.row_key.clone(), comparison_key: target.comparison_key.clone() },
+            opened: None,
+        };
+        let diff = FileDiff { right: Some("added".into()), ..Default::default() };
+        assert!(matches!(activation.capture(&target, FileDiff::default(), None), Err(wit_types::Error::Invalid(_))));
+        assert!(matches!(
+            activation.capture(&target, diff.clone(), Some("bad\nname".into())),
+            Err(wit_types::Error::Invalid(_))
+        ));
+        activation.capture(&target, diff.clone(), Some("file".into())).unwrap();
+        assert!(matches!(activation.capture(&target, diff, None), Err(wit_types::Error::Stale)));
     }
 }

@@ -151,12 +151,12 @@ impl PluginHost {
             }
             Ok(reply)
         })?;
-        if let ReviewReply::Diff(diff) | ReviewReply::Opened { diff, .. } = &reply {
-            super::execution::validate_file_diff(diff).map_err(|err| IdeError::invalid(err.to_string()))?;
+        match &reply {
+            ReviewReply::Diff(diff) => ide_plugin::validate_file_diff(diff, None),
+            ReviewReply::Opened { diff, name } => ide_plugin::validate_file_diff(diff, name.as_deref()),
+            _ => Ok(()),
         }
-        if let ReviewReply::Opened { name: Some(name), .. } = &reply {
-            super::execution::label(name, 256).map_err(|err| IdeError::invalid(err.to_string()))?;
-        }
+        .map_err(|err| IdeError::invalid(err.to_string()))?;
         Ok(reply)
     }
 }

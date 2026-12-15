@@ -72,6 +72,8 @@ async function openReview(page: Page, reviewInEditor = false, lineComments = fal
                 },
               };
             case "tree":
+              if (request.value.kind === "collapse") expanded = false;
+              if (request.value.kind === "expand") expanded = true;
               if (request.value.kind === "message") {
                 document.body.dataset.reviewComment = request.value.text;
                 document.body.dataset.reviewCommentMount = _id;
@@ -135,6 +137,13 @@ test("a plugin review browses snapshots in the native tree, preview and read-onl
   const preview = pane.locator(".cm-merge-b .cm-content");
   await expect(preview).toHaveText("timeout = 20");
   await expect(preview).toHaveAttribute("contenteditable", "false");
+  const chevron = pane.getByRole("treeitem", { name: "src", exact: true }).locator("[data-tree-toggle]");
+  await chevron.click();
+  await expect(file).toBeHidden();
+  await expect(pane).toHaveAttribute("aria-busy", "false");
+  await chevron.click();
+  await file.click();
+  await expect(preview).toHaveText("timeout = 20");
   await file.press("Enter");
   const editor = page.locator(".cm-merge-b .cm-content:visible").last();
   await expect(page.locator(".cm-merge-b .cm-content")).toHaveCount(2);
@@ -157,6 +166,15 @@ test("a plugin review browses snapshots in the native tree, preview and read-onl
   await expect(pane.getByRole("treeitem")).toHaveCount(2);
   await button("Preview Diff").click();
   await expect(preview).toHaveCount(0);
+
+  // Find Action takes focus from the tree but must still target this review.
+  await file.click();
+  await page.keyboard.press("Meta+Shift+A");
+  const search = page.getByRole("dialog", { name: "Search Everywhere", exact: true });
+  await search.getByRole("combobox").fill("Preview Diff");
+  await search.getByRole("option", { name: /Preview Diff/ }).click();
+  await page.keyboard.press("Escape");
+  await expect(preview).toHaveText("timeout = 30");
 
   // The manifest is identical after reload. Only the host registration changed.
   await page.evaluate(async () => {

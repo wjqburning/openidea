@@ -19,6 +19,8 @@ import {
   type TreeHandle,
 } from "@/ui";
 import { pluginsBackend } from "../backend";
+import { usePluginT } from "../pluginText";
+import { bindReviewControls, runReviewAction } from "./reviewActions";
 import { pluginDiffData } from "./contentTab";
 import { reviewLineCommentContext, REVIEW_LINE_COMMENT } from "./reviewDiff";
 import { reviewToolbar, withReviewFilter } from "./reviewToolbar";
@@ -114,6 +116,7 @@ function ReviewPane({
   mount: string;
   request: Request;
 }) {
+  const t = usePluginT(pluginId);
   const [model, setModel] = useState<ReviewModel>();
   const headerSlot = useContext(ReviewHeaderSlot);
   const [selected, setSelected] = useState<string>();
@@ -128,6 +131,9 @@ function ReviewPane({
   const location = useViewLocation();
   const live = useRef(false);
   const generation = useRef(0);
+  // A collapse may also select its parent in the same event. Only another
+  // refresh can supersede the pending render and its busy state.
+  const refreshGeneration = useRef(0);
   const [refreshing, setRefreshing] = useState(false);
   const queue = useRef(Promise.resolve());
   const files = useMemo(
@@ -142,14 +148,14 @@ function ReviewPane({
   );
 
   // Serialize stateful guest events. A slow preview never holds up the next UI selection.
-  function enqueue(action: () => Promise<void>) {
-    const mine = generation.current;
+  function enqueue(action: () => Promise<void>, owner = generation) {
+    const mine = owner.current;
     queue.current = queue.current
       .then(() => {
         if (live.current && location === currentViewLocation()) return action();
       })
       .catch((e: unknown) => {
-        if (live.current && mine === generation.current && location === currentViewLocation()) setError(message(e));
+        if (live.current && mine === owner.current && location === currentViewLocation()) setError(message(e));
       });
   }
 
@@ -161,16 +167,17 @@ function ReviewPane({
 
   function refresh(action?: ReviewRequest, filter?: { trigger: HTMLButtonElement; title: string }) {
     invalidate();
-    const mine = generation.current;
+    const mine = ++refreshGeneration.current;
     setRefreshing(true);
     enqueue(async () => {
       try {
         if (action && filter) {
           await withReviewFilter({ pluginId, ...filter }, () => request(action));
         } else if (action) await request(action);
-        if (!live.current || mine !== generation.current) return;
+        if (!live.current || mine !== refreshGeneration.current) return;
         const result = await request({ kind: "render" });
-        if (!live.current || mine !== generation.current || result.kind !== "model") return;
+        if (!live.current || mine !== refreshGeneration.current) return;
+        if (result.kind !== "model") throw new Error(tx("The plugin returned an unexpected response."));
         const data = result.value;
         setModel(data);
         setSelected((key) =>
@@ -191,9 +198,9 @@ function ReviewPane({
           setReveal(row.item.key);
         }
       } finally {
-        if (live.current && mine === generation.current) setRefreshing(false);
+        if (live.current && mine === refreshGeneration.current) setRefreshing(false);
       }
-    });
+    }, refreshGeneration);
   }
 
   useLayoutEffect(() => {
@@ -316,7 +323,7 @@ function ReviewPane({
     if (!setMenu || !reset) return;
     setMenu([
       {
-        label: reset.label,
+        label: t(reset.label),
         verbatim: true,
         icon: reset.icon ?? undefined,
         disabled: !reset.enabled || refreshing,
@@ -325,13 +332,29 @@ function ReviewPane({
     ]);
     return () => setMenu([]);
   }, [setMenu, reset, refreshing]);
-  if (!model) return <EmptyState title={error ?? tx("Loading")} />;
+  useLayoutEffect(() => {
+    if (!model) return;
+    return bindReviewControls(mount, {
+      preview: previewEnabled,
+      directory: model.directory,
+      togglePreview() {
+        setPreview(undefined);
+        setPreviewEnabled((on) => !on);
+      },
+      locate: locateOpened,
+      groupByDirectory: () => refresh({ kind: "groupByDirectory", value: !model.directory }),
+      expandAll: () => refresh({ kind: "expandAll" }),
+      collapseAll: () => refresh({ kind: "collapseAll" }),
+    });
+  });
+
+  if (!model) {
+    if (!error) return <EmptyState title={tx("Loading")} />;
+    return <EmptyState title={error} actions={<Button onClick={() => refresh()}>{tx("Retry")}</Button>} />;
+  }
   const expanded = new Set(model.rows.filter((r) => r.item.expanded).map((r) => r.item.key));
   const identity = JSON.stringify([pluginId, embeddedTab ?? view]);
-  const togglePreview = () => {
-    setPreview(undefined);
-    setPreviewEnabled((on) => !on);
-  };
+  const togglePreview = () => runReviewAction("togglePreview", mount);
 
   const fileTree = (
     <Tree<TreeNode>
@@ -402,7 +425,7 @@ function ReviewPane({
             <IconButton
               key={button.id}
               icon={button.icon}
-              title={button.label}
+              title={t(button.label)}
               size="small"
               aria-busy={(button === refreshButton && refreshing) || undefined}
               aria-disabled={(button === refreshButton && refreshing) || undefined}
@@ -420,7 +443,7 @@ function ReviewPane({
               disabled={!button.enabled}
               onClick={() => refresh({ kind: "tree", value: { kind: "button", id: button.id } })}
             >
-              {button.label}
+              {t(button.label)}
             </Button>
           ),
         )}
@@ -441,7 +464,7 @@ function ReviewPane({
                   {
                     label: tx("Directory"),
                     checked: model.directory,
-                    run: () => refresh({ kind: "groupByDirectory", value: !model.directory }),
+                    run: () => runReviewAction("groupByDirectory", mount),
                   },
                   { kind: "separator" },
                   {
@@ -459,18 +482,23 @@ function ReviewPane({
             pressed={previewEnabled}
             onClick={togglePreview}
           />
-          <IconButton icon="locate" title={tx("Select Opened File")} size="small" onClick={locateOpened} />
+          <IconButton
+            icon="locate"
+            title={tx("Select Opened File")}
+            size="small"
+            onClick={() => runReviewAction("locate", mount)}
+          />
           <IconButton
             icon="expand-all"
             title={tx("Expand All")}
             size="small"
-            onClick={() => refresh({ kind: "expandAll" })}
+            onClick={() => runReviewAction("expandAll", mount)}
           />
           <IconButton
             icon="collapse-all"
             title={tx("Collapse All")}
             size="small"
-            onClick={() => refresh({ kind: "collapseAll" })}
+            onClick={() => runReviewAction("collapseAll", mount)}
           />
         </>
       )}
@@ -492,7 +520,7 @@ function ReviewPane({
           disabled={!button.enabled}
           onClick={() => refresh({ kind: "tree", value: { kind: "button", id: button.id } })}
         >
-          <span>{button.label}</span>
+          <span>{t(button.label)}</span>
         </Button>
       ))}
     </div>
@@ -502,7 +530,8 @@ function ReviewPane({
       {...viewItemProps(pluginId, itemMenu, selected)}
       aria-label={label}
       className={styles.root}
-      data-readonly-review
+      data-focus-scope
+      data-readonly-review={mount}
       aria-busy={refreshing}
     >
       {slots?.actions ? createPortal(toolbar, slots.actions) : toolbar}
@@ -514,16 +543,19 @@ function ReviewPane({
               key={button.id}
               size="small"
               variant="ghost"
-              title={button.label}
+              title={t(button.label)}
               aria-haspopup="dialog"
               disabled={!button.enabled}
               onClick={(event) => {
                 const trigger = event.currentTarget;
                 trigger.focus({ preventScroll: true });
-                refresh({ kind: "tree", value: { kind: "button", id: button.id } }, { trigger, title: button.label });
+                refresh(
+                  { kind: "tree", value: { kind: "button", id: button.id } },
+                  { trigger, title: t(button.label) },
+                );
               }}
             >
-              <span>{button.label}</span>
+              <span>{t(button.label)}</span>
               <Icon name="chevron-down" size={12} />
             </Button>
           ))}
@@ -575,7 +607,7 @@ function ReviewPane({
           fileTree
         )}
       </div>
-      {model.status && <div className={viewStyles.status}>{model.status}</div>}
+      {model.status && <div className={viewStyles.status}>{t(model.status)}</div>}
     </div>
   );
 }

@@ -1,15 +1,19 @@
 import { OverlayHost } from "@/workbench/OverlayHost";
 import { FilterSearch, reviewFilter } from "../views/reviewToolbar";
+import type { MenuItem } from "@/ui";
+import { ReviewHeaderSlot } from "../views/viewWindows";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { act, fireEvent, render, waitFor, within } from "@testing-library/react";
 import type { ReviewReply, FileDiff } from "@/bindings";
-import type { MenuItem } from "@/ui";
 import * as actions from "@/platform/actions";
+import { installFocusScopeTracking } from "@/ui/focusScope";
 import { registerEditorKind } from "@/workbench/contributions";
 import { createMemoryPluginsBackend, setPluginsBackend } from "../backend";
+import { usePluginCatalogs } from "../pluginText";
+import { bumpView } from "../views/viewStore";
+import { reviewActions } from "../views/reviewActions";
 import { focusedViewItem } from "../views/PluginView";
 import { ChangeReview } from "../views/ChangeReview";
-import { ReviewHeaderSlot } from "../views/viewWindows";
 
 beforeEach(() => {
   vi.spyOn(actions, "executeAction").mockResolvedValue(true);
@@ -21,6 +25,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   setPluginsBackend(null);
+  usePluginCatalogs.setState({ catalogs: {} });
   vi.restoreAllMocks();
 });
 
@@ -45,6 +50,7 @@ function diff(pair: string): FileDiff {
 }
 
 function setup() {
+  const renderReplies: (ReviewReply | Promise<ReviewReply>)[] = [];
   const pendingReads: ReturnType<typeof pending>[] = [];
   const pairs = new Map<string, string>();
   const closed: string[] = [];
@@ -57,12 +63,16 @@ function setup() {
         case "open":
           return { kind: "mounted", value: String(++next) };
         case "render":
+          if (renderReplies.length) return renderReplies.shift()!;
           return {
             kind: "model",
             value: {
               directory: true,
-              status: null,
-              toolbar: [{ id: "switch", label: "Switch pair", icon: null, enabled: true }],
+              status: "Ready",
+              toolbar: [
+                { id: "switch", label: "Switch pair", icon: null, enabled: true },
+                { id: "sync", label: "Sync", icon: "refresh", enabled: false },
+              ],
               rows: [
                 {
                   item: {
@@ -96,7 +106,7 @@ function setup() {
       return { kind: "done" };
     },
   });
-  return { pendingReads, closed };
+  return { renderReplies, pendingReads, closed };
 }
 
 async function mount() {
@@ -116,47 +126,36 @@ async function mount() {
   };
 }
 
-it("previews files inline and opens a separate diff only on activation", async () => {
-  const { pendingReads } = setup();
-  const pane = await mount();
-  pane.select();
-  await waitFor(() => expect(pendingReads).toHaveLength(1));
-  await act(async () => pendingReads[0]!.resolve({ kind: "diff", value: diff("1/2") }));
-  expect(pane.container.textContent).toContain("Stage 2");
-  expect(actions.executeAction).not.toHaveBeenCalled();
-  fireEvent.doubleClick(within(pane.container).getByText("config.toml"));
-  await waitFor(() => expect(actions.executeAction).toHaveBeenCalledTimes(1));
-  expect(actions.executeAction).toHaveBeenCalledWith(
-    "vcs.openDiff",
-    expect.objectContaining({ path: "plugin-diff:/review/1/1%2F2/config.toml" }),
-  );
+it("lets the user retry an unexpected render reply without reopening the review", async () => {
+  const { renderReplies, closed } = setup();
+  renderReplies.push({ kind: "done" });
+  const { container } = render(<ChangeReview pluginId="test" view="changes" />);
+  const pane = within(container);
+  const error = "The plugin returned an unexpected response.";
+  expect(await pane.findByText(error)).toBeVisible();
+  expect(pane.queryByText("Loading")).toBeNull();
+  fireEvent.click(pane.getByRole("button", { name: "Retry" }));
+  expect(await pane.findByText("config.toml")).toBeVisible();
+  expect(pane.queryByText(error)).toBeNull();
+  expect(closed).toEqual([]);
+
+  renderReplies.push({ kind: "fallback" });
+  act(() => bumpView("test", "changes"));
+  expect(await pane.findByRole("alert")).toHaveTextContent(error);
+  expect(pane.getByText("config.toml")).toBeVisible();
 });
 
-it("opens a single editor Diff on click until inline preview is enabled", async () => {
-  const { pendingReads } = setup();
-  const { container } = render(<ChangeReview pluginId="test" view="changes" reviewInEditor />);
+it("ignores an unexpected reply from a superseded render", async () => {
+  const { renderReplies } = setup();
+  const previous = pending();
+  renderReplies.push(previous.promise);
+  const { container } = render(<ChangeReview pluginId="test" view="changes" />);
+  await waitFor(() => expect(renderReplies).toHaveLength(0));
+  act(() => bumpView("test", "changes"));
+  await act(async () => previous.resolve({ kind: "done" }));
   const pane = within(container);
-  const row = await pane.findByText("config.toml");
-  fireEvent.mouseDown(row, { button: 2 });
-  expect(actions.executeAction).not.toHaveBeenCalled();
-  fireEvent.mouseDown(row, { button: 0 });
-  fireEvent.click(row, { detail: 1 });
-  await waitFor(() => expect(actions.executeAction).toHaveBeenCalledTimes(1));
-  fireEvent.click(row, { detail: 2 });
-  fireEvent.doubleClick(row);
-  expect(actions.executeAction).toHaveBeenCalledWith(
-    "vcs.openDiff",
-    expect.objectContaining({ path: "plugin-diff:/review/1/1%2F2/config.toml", preview: true }),
-  );
-  expect(pendingReads).toHaveLength(0);
-  fireEvent.click(row, { detail: 1 });
-  await waitFor(() => expect(actions.executeAction).toHaveBeenCalledTimes(2));
-  fireEvent.click(pane.getByRole("button", { name: "Preview Diff" }));
-  await waitFor(() => expect(pendingReads).toHaveLength(1));
-  fireEvent.click(row, { detail: 1 });
-  await act(async () => pendingReads[0]!.resolve({ kind: "diff", value: diff("1/2") }));
-  expect(container.textContent).toContain("Stage 2");
-  expect(actions.executeAction).toHaveBeenCalledTimes(2);
+  expect(await pane.findByText("config.toml")).toBeVisible();
+  expect(pane.queryByRole("alert")).toBeNull();
 });
 
 it.each(["success", "error"])("drops a late preview %s after switching pairs on the same row", async (outcome) => {
@@ -234,6 +233,91 @@ it("offers the selected row to shortcuts and the clicked row to context menus", 
   itemMenu.mockClear();
   expect(fireEvent.contextMenu(row)).toBe(false);
   expect(itemMenu).toHaveBeenCalledWith("config");
+});
+
+it("translates review controls and status without translating filenames", async () => {
+  setup();
+  usePluginCatalogs.setState({
+    catalogs: { test: { "Switch pair": "切换", Sync: "同步", Ready: "就绪", "config.toml": "配置" } },
+  });
+  const { container } = await mount();
+  const pane = within(container);
+  expect(pane.getByText("切换")).toBeVisible();
+  expect(pane.getByRole("button", { name: "同步" })).toBeDisabled();
+  expect(pane.getByText("就绪")).toBeVisible();
+  expect(pane.getByText("config.toml")).toBeVisible();
+});
+
+it("routes review actions to the focused pane and releases them on unmount", async ({ onTestFinished }) => {
+  setup();
+  vi.mocked(actions.executeAction).mockRestore();
+  onTestFinished(actions.registerActions(reviewActions));
+  onTestFinished(installFocusScopeTracking());
+  const first = await mount();
+  const second = await mount();
+  const preview = (pane: typeof first) => within(pane.container).getByRole("button", { name: "Preview Diff" });
+  const id = "plugins.review.togglePreview";
+  expect(await actions.executeAction(id)).toBe(false);
+  preview(first).focus();
+  await act(async () => {
+    expect(await actions.executeAction(id)).toBe(true);
+  });
+  expect(preview(first)).toHaveAttribute("aria-pressed", "false");
+  expect(preview(second)).toHaveAttribute("aria-pressed", "true");
+  preview(second).focus();
+  expect(actions.getAction(id)?.toggled?.()).toBe(true);
+  second.unmount();
+  expect(await actions.executeAction(id)).toBe(false);
+});
+
+it("previews files inline and opens a separate diff only on activation", async () => {
+  const { pendingReads } = setup();
+  const pane = await mount();
+  pane.select();
+  await waitFor(() => expect(pendingReads).toHaveLength(1));
+  await act(async () => pendingReads[0]!.resolve({ kind: "diff", value: diff("1/2") }));
+  expect(pane.container.textContent).toContain("Stage 2");
+  expect(actions.executeAction).not.toHaveBeenCalled();
+  fireEvent.doubleClick(within(pane.container).getByText("config.toml"));
+  await waitFor(() => expect(actions.executeAction).toHaveBeenCalledTimes(1));
+  expect(actions.executeAction).toHaveBeenCalledWith(
+    "vcs.openDiff",
+    expect.objectContaining({ path: "plugin-diff:/review/1/1%2F2/config.toml" }),
+  );
+});
+
+it("opens a single editor Diff on click until inline preview is enabled", async ({ onTestFinished }) => {
+  vi.mocked(actions.executeAction).mockRestore();
+  onTestFinished(actions.registerActions(reviewActions));
+  const dispatch = actions.executeAction;
+  const execute = vi
+    .spyOn(actions, "executeAction")
+    .mockImplementation((id, arg) => (id === "vcs.openDiff" ? Promise.resolve(true) : dispatch(id, arg)));
+  const { pendingReads } = setup();
+  const { container } = render(<ChangeReview pluginId="test" view="changes" reviewInEditor />);
+  const pane = within(container);
+  const row = await pane.findByText("config.toml");
+  fireEvent.mouseDown(row, { button: 2 });
+  expect(execute).not.toHaveBeenCalled();
+  fireEvent.mouseDown(row, { button: 0 });
+  fireEvent.click(row, { detail: 1 });
+  await waitFor(() => expect(execute).toHaveBeenCalledTimes(1));
+  fireEvent.click(row, { detail: 2 });
+  fireEvent.doubleClick(row);
+  expect(execute).toHaveBeenCalledWith(
+    "vcs.openDiff",
+    expect.objectContaining({ path: "plugin-diff:/review/1/1%2F2/config.toml", preview: true }),
+  );
+  expect(pendingReads).toHaveLength(0);
+  fireEvent.click(row, { detail: 1 });
+  await waitFor(() => expect(execute).toHaveBeenCalledTimes(2));
+  fireEvent.click(pane.getByRole("button", { name: "Preview Diff" }));
+  await waitFor(() => expect(pendingReads).toHaveLength(1));
+  fireEvent.click(row, { detail: 1 });
+  await act(async () => pendingReads[0]!.resolve({ kind: "diff", value: diff("1/2") }));
+  expect(container.textContent).toContain("Stage 2");
+  expect(execute).toHaveBeenCalledTimes(3);
+  expect(execute).toHaveBeenLastCalledWith("plugins.review.togglePreview", "1");
 });
 
 it("requests each opt-in page once when the review tree is visible and reaches the end", async () => {

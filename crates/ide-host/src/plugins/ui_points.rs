@@ -38,7 +38,7 @@
 //! title = "Table"
 //! patterns = ["*.csv", "*.tsv"]
 //! priority = "default"             # or "option": only through Open With
-//! layout = "tab"                   # or "split" / "preview": beside the text editor
+//! layout = "tab"                   # or "split" / "preview" beside editor, or "tabs" (API 1.24: bottom Text / editor tabs)
 //! web = "web/index.html"           # a web page from the package instead of rendered content
 //! frames = ["https://example.com"] # API 1.16: origins the page may embed; each needs `net:<host>`
 //!
@@ -335,9 +335,9 @@ pub(super) fn menu(pkg: &Package, decl: toml::Value) -> Result<UiDecl, String> {
                 ));
             };
             let layout = editor.get("layout").and_then(|l| l.as_str()).unwrap_or("tab");
-            if layout != "split" && layout != "preview" {
+            if !matches!(layout, "split" | "preview" | "tabs") {
                 return Err(format!(
-                    "contributes.menus: custom editor {v:?} has `layout = {layout:?}` ({CUSTOM_EDITOR_TOOLBAR_MENU} requires `layout = \"split\"` or \"preview\")"
+                    "contributes.menus: custom editor {v:?} has `layout = {layout:?}` ({CUSTOM_EDITOR_TOOLBAR_MENU} requires `layout = \"split\"`, \"preview\" or \"tabs\")"
                 ));
             }
             format!("{CUSTOM_EDITOR_TOOLBAR_MENU}/{v}/{}", d.command)
@@ -1348,8 +1348,11 @@ pub(super) fn custom_editor(pkg: &Package, decl: toml::Value) -> Result<UiDecl, 
     if d.priority != "default" && d.priority != "option" {
         return Err(format!("{what}: `priority` is default or option"));
     }
-    if !["tab", "split", "preview"].contains(&d.layout.as_str()) {
-        return Err(format!("{what}: `layout` is tab, split or preview"));
+    if !["tab", "split", "preview", "tabs"].contains(&d.layout.as_str()) {
+        return Err(format!("{what}: `layout` is tab, split, preview or tabs"));
+    }
+    if d.layout == "tabs" {
+        pkg.manifest.needs_api("contributes.customEditors.layout = \"tabs\"", 24)?;
     }
     if let Some(binary) = d.binary {
         pkg.manifest.needs_api("contributes.customEditors.binary", 16)?;
@@ -1612,8 +1615,11 @@ pub(super) fn web_tab(pkg: &Package, decl: toml::Value) -> Result<UiDecl, String
         }
     }
     title(WEB_TABS, &d.title)?;
-    if d.review && pkg.manifest.wasm.is_none() {
-        return Err(format!("{what}: review needs a plugin with code"));
+    if d.review {
+        pkg.manifest.needs_api("contributes.webTabs.review", 24)?;
+        if pkg.manifest.wasm.is_none() {
+            return Err(format!("{what}: review needs a plugin with code"));
+        }
     }
     let mut files = super::web::web_files(pkg, &d.web, &what)?;
     d.frames = frame_origins(pkg, &d.frames, true, &what)?;
@@ -3062,9 +3068,11 @@ web = "web/chat.html"
         assert_eq!(valid.json["restorable"], true);
         assert!(valid.json.get("review").is_none());
         let review = format!("{source}\nreview = true\n");
-        assert!(check(&review).is_err());
+        assert!(check(&review.replace("^1.23", "^1.24")).err().unwrap().contains("needs a plugin with code"));
         let with_code = review.replace("[[contributes.webTabs]]", "wasm = \"plugin.wasm\"\n[[contributes.webTabs]]");
-        assert_eq!(check(&with_code).unwrap().json["review"], true);
+        assert!(check(&with_code).err().unwrap().contains("1.24"));
+        let current = with_code.replace("^1.23", "^1.24");
+        assert_eq!(check(&current).unwrap().json["review"], true);
         assert_eq!(
             valid.assets.iter().map(|(k, _)| k.as_str()).collect::<Vec<_>>(),
             ["webTabIcon/conversation/light", "webTabIcon/conversation/dark"]
@@ -3445,5 +3453,43 @@ title = \"Prepare\"\n"
             let err = menu(&pkg21, toml::from_str(raw).unwrap()).unwrap_err();
             assert!(err.contains(needle), "{raw}\n-> {err}");
         }
+    }
+
+    #[test]
+    fn custom_editor_tabs_layout_and_toolbar_validation() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("web")).unwrap();
+        std::fs::write(dir.path().join("web/index.html"), "<html></html>").unwrap();
+
+        let make_pkg = |api: &str, extra: &str| {
+            let source = format!(
+                "id = \"p\"\nname = \"P\"\nversion = \"1.0.0\"\nengines.openidea = \"{api}\"\n\
+                 [[contributes.commands]]\nid = \"run\"\ntitle = \"Run\"\nicon = \"run\"\n\
+                 [[contributes.customEditors]]\nid = \"analyzer\"\ntitle = \"Dependency Analyzer\"\npatterns = [\"pom.xml\"]\nlayout = \"tabs\"\nweb = \"web/index.html\"\n{extra}"
+            );
+            Package::new(ide_extension::Manifest::parse(&source).unwrap(), dir.path().to_path_buf())
+        };
+
+        let pkg24 = make_pkg("^1.24", "");
+        let decl24 = pkg24.manifest.declarations(CUSTOM_EDITORS).into_iter().next().unwrap();
+        let out = custom_editor(&pkg24, decl24).unwrap();
+        assert_eq!(out.json["layout"], "tabs");
+
+        let pkg23 = make_pkg("^1.23", "");
+        let decl23 = pkg23.manifest.declarations(CUSTOM_EDITORS).into_iter().next().unwrap();
+        let err23 = custom_editor(&pkg23, decl23).unwrap_err();
+        assert!(err23.contains("1.24"), "{err23}");
+
+        let pkg_bin = make_pkg("^1.24", "binary = true\n");
+        let decl_bin = pkg_bin.manifest.declarations(CUSTOM_EDITORS).into_iter().next().unwrap();
+        let err_bin = custom_editor(&pkg_bin, decl_bin).unwrap_err();
+        assert!(err_bin.contains("layout = \"tab\""), "{err_bin}");
+
+        let toolbar_decl = toml::from_str(
+            "menu = \"customEditor.toolbar\"\nview = \"analyzer\"\ncommand = \"run\"\nwhen = \"editorLang == xml\"",
+        )
+        .unwrap();
+        let toolbar_out = menu(&pkg24, toolbar_decl).unwrap();
+        assert_eq!(toolbar_out.key, "customEditor.toolbar/analyzer/run");
     }
 }
